@@ -37,6 +37,8 @@ run_in_image() {
   [ -n "${DRUMS_URL:-}" ] && env_args+=(-e DRUMS_URL)
   [ -n "${DRUMS_TOKEN:-}" ] && env_args+=(-e DRUMS_TOKEN)
   [ -n "${HF_TOKEN:-}" ] && env_args+=(-e HF_TOKEN)
+  [ -n "${DRUMS_REPORT_URL:-}" ] && env_args+=(-e DRUMS_REPORT_URL)
+  [ -n "${DRUMS_REPORT_TOKEN:-}" ] && env_args+=(-e DRUMS_REPORT_TOKEN)
   docker run --rm --gpus all --ipc=host --ulimit memlock=-1 --ulimit stack=67108864 \
     -v "$HOME_DIR/weights:/weights" -v "$HOME_DIR/runs:/runs" \
     -v "$TEMPLATES/common:/opt/drums-rl/common:ro" -v "$CONFIG:/opt/drums-rl/rl-config.toml:ro" \

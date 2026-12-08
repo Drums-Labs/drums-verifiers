@@ -97,7 +97,8 @@ _EVAL_KW = dict(image=image, volumes=VOLUMES, secrets=[drums_secret], cpu=16, me
 _CPU_KW = dict(image=image, volumes=VOLUMES, env=ENV)
 
 
-@app.function(timeout=4 * 3600, cpu=8, memory=32 * 1024, **_CPU_KW)
+# The secret is attached so HF_TOKEN in it (a gated model) reaches the download; DRUMS_URL/DRUMS_TOKEN are not used here.
+@app.function(timeout=4 * 3600, cpu=8, memory=32 * 1024, secrets=[drums_secret], **_CPU_KW)
 def download() -> None:
     _runner("download")
     weights.commit()
