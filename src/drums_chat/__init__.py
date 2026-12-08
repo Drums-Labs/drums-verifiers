@@ -6,6 +6,11 @@ harnesses apply it to this endpoint (labbench/policy.py `trim_images` at 933df2b
 the newest 5 tool messages that carry an image; the first user turn keeps its screenshot; the tool message keeps its text
 ("Success"); no placeholder is added. The program's own history keeps every image; the trace records what was sent.
 
+Every model reply also goes through the coordinate shape adapter (drums_verifiers/coords.py) before the program stores
+and dispatches it: a computer_* GUI call such as `computer_click {"x": [125, 965]}` is rewritten in place to
+`{"x": 125, "y": 965}`. The reasons are printed to stderr and sent with the MCP call, so the tool server records them in
+the transcript entry (`adapted`).
+
 Throughput options (all off by default, so the default request is byte-identical to 0.2.2's):
 
     env.agent.harness.id = "drums-chat"
@@ -16,7 +21,9 @@ Throughput options (all off by default, so the default request is byte-identical
     env.agent.harness.screenshots_stride = 3    # move the window every 3 screenshots, not every one, so most turns
                                                 # extend the previous request byte for byte (prefix-cache hits)
 """
+import importlib.util
 import inspect
+from pathlib import Path
 
 from pydantic import Field, model_validator
 from verifiers.v1.harness import Harness
@@ -39,16 +46,56 @@ _TOTAL = _env_num("DRUMS_SCREENSHOTS_TOTAL", int)
 _DOWNSCALE = _env_num("DRUMS_DOWNSCALE", float)
 _STRIDE = _env_num("DRUMS_SCREENSHOTS_STRIDE", int) or 1
 _vf_chat = chat
+_vf_call_mcp = call_mcp
+_ADAPTED = {}
+"""(tool name, adapted arguments JSON) -> reasons, for the MCP call that runs the adapted tool call."""
+
+
+def adapt_reply(completion):
+    """Rewrite each computer_* GUI call of the reply in place to the tools' shape (coords.py). The program appends this
+    same message to its history and dispatches its tool_calls, so both carry the adapted arguments."""
+    for choice in completion.choices:
+        for call in choice.message.tool_calls or []:
+            name = call.function.name or ""
+            if not name.startswith("computer_"):
+                continue
+            try:
+                args = _json.loads(call.function.arguments or "{}")
+            except ValueError:
+                continue
+            new, reasons = adapt_args(name[len("computer_"):], args)
+            if reasons:
+                call.function.arguments = _json.dumps(new)
+                _ADAPTED[(name, call.function.arguments)] = reasons
+                print(f"drums-chat: adapted {name} arguments: {','.join(reasons)}", file=_sys.stderr, flush=True)
+    return completion
 
 
 async def chat(client, model, messages, tools, **kwargs):
-    return await _vf_chat(client, model, window(messages, _FULL, _TOTAL, _DOWNSCALE, _STRIDE), tools, **kwargs)
+    return adapt_reply(await _vf_chat(client, model, window(messages, _FULL, _TOTAL, _DOWNSCALE, _STRIDE), tools,
+                                      **kwargs))
+
+
+async def call_mcp(servers, dispatch, name, arguments):
+    """An adapted call carries its reasons to the tool server in the request's _meta (the transcript's `adapted`)."""
+    reasons = _ADAPTED.pop((name, _json.dumps(arguments)), None)
+    if not reasons:
+        return await _vf_call_mcp(servers, dispatch, name, arguments)
+    server_name, raw = dispatch[name]
+    result = await servers[server_name].run(
+        lambda client: client.call_tool(raw, arguments, meta={ADAPTED_META: reasons}))
+    return mcp_content_to_chat_content(result.content)
 
 
 '''
 assert CHAT_PROGRAM_SOURCE.rstrip().endswith(ENTRY), "verifiers chat program layout changed"
 assert CHAT_PROGRAM_SOURCE.count(DEPS) == 1, "verifiers chat program metadata changed"
-WINDOW = "\nimport os as _os\n" + inspect.getsource(_window) + HOOK
+assert "\nasync def call_mcp(" in CHAT_PROGRAM_SOURCE and "messages.append(message.model_dump(" in CHAT_PROGRAM_SOURCE, \
+    "verifiers chat program dispatch changed"
+# drums_verifiers/coords.py, read as a file: importing drums_verifiers here would import this harness back (taskset.py)
+COORDS = (Path(importlib.util.find_spec("drums_verifiers").submodule_search_locations[0]) / "coords.py").read_text()
+WINDOW = ("\nimport json as _json\nimport os as _os\nimport sys as _sys\n" + inspect.getsource(_window)
+          + COORDS + HOOK)
 
 
 def program_source(pillow: bool = False) -> str:

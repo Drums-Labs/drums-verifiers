@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **GUI clicks from base Qwen3.5 are no longer all refused.** Qwen3.5 27B (served by vLLM with the `qwen3_coder` tool
+  parser) answers a screenshot with `computer_click {"x": [125, 965], "clicks": 2}`: the point as a pair in `x`, on
+  Qwen's native 0..1000 grid. The tools take integer pixels `x` and `y`, so every such call failed validation and the
+  GUI families scored 0%. Now:
+  - `env.taskset.task.tools.coordinates = "relative_1000"` (`drums` and `hybrid` styles; default `"pixels"`, unchanged):
+    click, move, drag and scroll take points on a 0..1000 grid over the screenshot, mapped straight to the screen
+    (`min(sw - 1, round(x * sw / 1000))`). A point off the grid is refused with
+    `Invalid action: coordinate (X, Y) is outside the 0..1000 grid`. The system prompt's coordinates line and the
+    click and move descriptions say so. In pixels mode the prompt and the tool schema are byte for byte unchanged.
+  - A shape adapter (`drums_verifiers/coords.py`) in the drums-chat program rewrites each GUI call before the program
+    stores and dispatches it: an `x` pair (`x_pair`), a `coordinate`/`coordinates` pair (`coordinate_key`), drag
+    pairs, and fractional floats (`rounded`). The rewritten call replaces the original in the history. The reasons go
+    to the program's stderr and to the call's transcript entry (`adapted`). A call that needs no change is untouched.
+  - The coordinate space is logged once per process and recorded in every record row (`coordinates`).
+  - The training recipe sets `relative_1000` for its Qwen3.5 model, and evaluation inherits it. A recipe with this key
+    needs this drums-verifiers.
+
 - **The trainer stops when Drums ends the run.** Run bef5b925 (2026-12-08) reached its console USD cap at 15:46:52Z.
   Drums cancelled it and refused new desktops with 403 `budget_exceeded`. The trainer then retried refused episodes
   on 8 x H200 for 1 h 48 min, about $86 spent for nothing, and logged the failures only as WARNING. Now:
