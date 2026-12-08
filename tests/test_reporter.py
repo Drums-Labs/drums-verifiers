@@ -253,3 +253,105 @@ def test_modal_stops_a_train_attempt_shortly_after_the_hours_budget(tmp_path, mo
     assert train["timeout"] == timeout
     download = decorators[0]
     assert download["secrets"] == [fake.Secret.from_name.return_value]   # HF_TOKEN in the secret reaches the download
+
+
+# --- checkpoints to the console --------------------------------------------------------------------------------------
+
+class Console(Gateway):
+    """The console API: answers a checkpoint report 201, or `codes` in turn."""
+
+    def __init__(self, codes: list[int] | None = None):
+        super().__init__()
+        self.codes = list(codes or [])
+        gw = self
+
+        class H(BaseHTTPRequestHandler):
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n) or b"{}")
+                gw.calls.append({"method": "POST", "path": self.path, "headers": dict(self.headers), "body": body})
+                code = gw.codes.pop(0) if gw.codes else 201
+                data = json.dumps({"id": "c1", "step": body.get("step")} if code < 300 else {"message": "no"}).encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *a):
+                pass
+
+        self.server.shutdown()
+        self.server.server_close()
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+def test_complete_checkpoints_reach_the_console_once_with_where_they_are(env, monkeypatch):
+    c = Console()
+    try:
+        monkeypatch.setenv("DRUMS_TOKEN", TOKEN)
+        monkeypatch.setenv("DRUMS_RL_PLATFORM", "modal")
+        cfg_ = config()
+        cfg_["drums"]["console_api"] = c.url + "/api/w/drums-labs/projects/osworld/"
+        run_dir = env / "runs" / "train-0f6c3a52"
+        checkpoint(run_dir, 1)
+        checkpoint(run_dir, 2, complete=False)
+        records(run_dir / "rec.jsonl", [1.0, 0.0])
+        rep = R.Reporter(cfg_, run_dir, run_dir / "rec.jsonl")
+        assert rep.report_checkpoints() == [1]
+        (run_dir / "checkpoints" / "step_2" / "trainer" / ".metadata").write_text("")
+        assert rep.report_checkpoints() == [2]
+        assert rep.report_checkpoints() == []                       # each step once
+        first = c.calls[0]
+        assert first["path"] == f"/api/w/drums-labs/projects/osworld/training-runs/{RUN_ID}/checkpoints"
+        assert first["headers"]["Authorization"] == f"Bearer {TOKEN}"
+        assert first["body"] == {"step": 1, "artifact_uri": "modal://drums-rl-runs/train-0f6c3a52/checkpoints/step_1",
+                                 "metrics": {"reward_mean": 0.5}}
+    finally:
+        c.close()
+
+
+def test_a_refused_checkpoint_is_not_retried_and_a_failing_one_three_times(env, monkeypatch, capsys):
+    c = Console(codes=[409, 503, 503, 503])
+    try:
+        monkeypatch.setenv("DRUMS_TOKEN", TOKEN)
+        monkeypatch.setenv("DRUMS_RL_ARTIFACT_PREFIX", "file://gpu-1/data/drums-rl/runs")
+        cfg_ = config()
+        cfg_["drums"]["console_api"] = c.url
+        run_dir = env / "runs" / "train"
+        checkpoint(run_dir, 1)
+        checkpoint(run_dir, 2)
+        rep = R.Reporter(cfg_, run_dir, run_dir / "rec.jsonl")
+        for _ in range(5):
+            rep.report_checkpoints()
+        steps = [x["body"]["step"] for x in c.calls]
+        assert steps == [1, 2, 2, 2]                               # 409 once; 503 three times, then given up
+        assert c.calls[1]["body"]["artifact_uri"] == "file://gpu-1/data/drums-rl/runs/train/checkpoints/step_2"
+        assert TOKEN not in capsys.readouterr().out
+    finally:
+        c.close()
+
+
+def test_no_console_api_no_checkpoint_calls(env, monkeypatch):
+    monkeypatch.setenv("DRUMS_TOKEN", TOKEN)
+    run_dir = env / "runs" / "train"
+    checkpoint(run_dir, 1)
+    assert R.Reporter(config(), run_dir, run_dir / "rec.jsonl").report_checkpoints() == []
+
+
+def test_close_reports_the_last_checkpoint_before_the_run_ends(env, gateway, monkeypatch):
+    c = Console()
+    try:
+        monkeypatch.setenv("DRUMS_URL", gateway.url)
+        monkeypatch.setenv("DRUMS_TOKEN", TOKEN)
+        cfg_ = config()
+        cfg_["drums"]["console_api"] = c.url
+        run_dir = env / "runs" / "train"
+        with R.Reporter(cfg_, run_dir, run_dir / "rec.jsonl", every_s=3600) as rep:
+            checkpoint(run_dir, 4)
+            rep.close("completed", "done")
+        assert [x["body"]["step"] for x in c.calls] == [4]
+        assert gateway.calls[-1]["path"] == "/v1/runs/trun_1/close"
+    finally:
+        c.close()

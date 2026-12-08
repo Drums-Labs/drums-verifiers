@@ -32,13 +32,16 @@ python3 -c 'import tomllib' 2>/dev/null || { echo "python3 >= 3.11 is needed on 
 run_in_image() {
   mkdir -p "$HOME_DIR/weights" "$HOME_DIR/runs"
   local env_args=(-e DRUMS_RL_PLATFORM=gpu-box -e DRUMS_RL_CONFIG=/opt/drums-rl/rl-config.toml
-                  -e DRUMS_RL_WEIGHTS=/weights -e DRUMS_RL_RUNS=/runs)
+                  -e DRUMS_RL_WEIGHTS=/weights -e DRUMS_RL_RUNS=/runs
+                  -e "DRUMS_RL_ARTIFACT_PREFIX=file://$(hostname)$HOME_DIR/runs")
   # the names only: docker reads the values from this shell's environment, so they never appear in a command line
   [ -n "${DRUMS_URL:-}" ] && env_args+=(-e DRUMS_URL)
   [ -n "${DRUMS_TOKEN:-}" ] && env_args+=(-e DRUMS_TOKEN)
   [ -n "${HF_TOKEN:-}" ] && env_args+=(-e HF_TOKEN)
   [ -n "${DRUMS_REPORT_URL:-}" ] && env_args+=(-e DRUMS_REPORT_URL)
   [ -n "${DRUMS_REPORT_TOKEN:-}" ] && env_args+=(-e DRUMS_REPORT_TOKEN)
+  [ -n "${DRUMS_CONSOLE_API:-}" ] && env_args+=(-e DRUMS_CONSOLE_API)
+  [ -n "${DRUMS_CONSOLE_TOKEN:-}" ] && env_args+=(-e DRUMS_CONSOLE_TOKEN)
   docker run --rm --gpus all --ipc=host --ulimit memlock=-1 --ulimit stack=67108864 \
     -v "$HOME_DIR/weights:/weights" -v "$HOME_DIR/runs:/runs" \
     -v "$TEMPLATES/common:/opt/drums-rl/common:ro" -v "$CONFIG:/opt/drums-rl/rl-config.toml:ro" \

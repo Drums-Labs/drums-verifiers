@@ -456,34 +456,61 @@ def cmd_smoke(cfg: dict, a) -> None:
 
 # --- reporting to the Drums console (a console training run's id in [drums] training_run_id) ----------------------
 
+def http_json(method: str, url: str, token: str, body: dict | None, key: str | None = None, timeout: float = 30) -> tuple[int, dict | None]:
+    """One JSON call with a bearer token: (HTTP status, reply) or (0, None) when nothing answered. Never raises, and
+    nothing it prints or returns carries the token."""
+    import urllib.error
+    import urllib.request
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    if key:
+        headers["Idempotency-Key"] = key
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except Exception:  # noqa: BLE001 - an error page that is not JSON
+            return e.code, None
+    except Exception:  # noqa: BLE001 - unreachable, timeout, TLS
+        return 0, None
+
+
 class Reporter:
     """Opens a gateway trainer run linked to the console training run, heartbeats the last complete checkpoint's step
     and the mean reward of the newest scored traces once a minute, and closes it when the train command ends cleanly.
     A crash does not close it: the retry opens with the same Idempotency-Key, gets the same run back and goes on; a
     trainer that never comes back is marked lost by the gateway. Off when there is no training_run_id. The URL and key
     are DRUMS_REPORT_URL / DRUMS_REPORT_TOKEN (default DRUMS_URL / DRUMS_TOKEN: a Drums gateway URL and API key); a
-    reporting failure is printed and never stops training."""
+    reporting failure is printed and never stops training.
+
+    With `[drums] console_api` (the console writes it: https://<console>/api/w/<workspace>/projects/<project>), every
+    complete checkpoint is also reported to the console run (POST .../training-runs/<id>/checkpoints: its step, the
+    mean reward then, and where the weights are), so it can be deployed. The key needs training:write
+    (DRUMS_CONSOLE_TOKEN, default the report token)."""
 
     def __init__(self, cfg: dict, run_dir: Path, record: Path, every_s: float = 60.0):
         self.run_id = cfg["drums"].get("training_run_id") or os.environ.get("DRUMS_TRAINING_RUN_ID") or ""
         self.url = (os.environ.get("DRUMS_REPORT_URL") or os.environ.get("DRUMS_URL") or "").rstrip("/")
         self.token = os.environ.get("DRUMS_REPORT_TOKEN") or os.environ.get("DRUMS_TOKEN") or ""
+        self.console = (os.environ.get("DRUMS_CONSOLE_API") or cfg["drums"].get("console_api") or "").rstrip("/")
+        self.console_token = os.environ.get("DRUMS_CONSOLE_TOKEN") or self.token
         self.cfg, self.run_dir, self.record, self.every_s = cfg, run_dir, record, every_s
         self.id: str | None = None
+        self.checkpoints_sent: set[int] = set()
+        self._tries: dict[int, int] = {}
         self._stop = threading.Event()
+        self._lock = threading.Lock()
 
     def _call(self, method: str, path: str, body: dict, key: str | None = None) -> dict | None:
-        import urllib.request
-        headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
-        if key:
-            headers["Idempotency-Key"] = key
-        req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(), method=method, headers=headers)
-        try:
-            with urllib.request.urlopen(req, timeout=30) as r:
-                return json.loads(r.read() or b"{}")
-        except Exception as e:  # never stop training for a report; never print the token
-            print(f"[drums_rl] report {method} {path.split('/')[2] if path.count('/') > 1 else path}: {type(e).__name__} {getattr(e, 'code', '')}", flush=True)
-            return None
+        code, out = http_json(method, self.url + path, self.token, body, key)
+        if 200 <= code < 300:
+            return out or {}
+        # never stop training for a report; never print the token
+        print(f"[drums_rl] report {method} {path.split('/')[2] if path.count('/') > 1 else path}: {'unreachable' if code == 0 else code}", flush=True)
+        return None
 
     def progress(self) -> dict:
         last = latest_complete(self.run_dir)
@@ -493,6 +520,41 @@ class Reporter:
         if rewards:
             out["steps"] = [{"step": out["step"], "reward_mean": sum(rewards) / len(rewards)}]
         return out
+
+    def artifact_uri(self, step_dir: Path) -> str:
+        """Where a checkpoint is, as the customer reaches it: modal://<runs volume>/<path> on Modal, else
+        DRUMS_RL_ARTIFACT_PREFIX (run.sh sets file://<host><runs dir>) + the path under the runs directory."""
+        rel = step_dir.resolve().relative_to(runs_dir().resolve()).as_posix()
+        if os.environ.get("DRUMS_RL_PLATFORM") == "modal":
+            return f"modal://{self.cfg.get('modal', {}).get('runs_volume', 'drums-rl-runs')}/{rel}"
+        prefix = os.environ.get("DRUMS_RL_ARTIFACT_PREFIX") or f"file://{runs_dir().resolve().as_posix()}"
+        return f"{prefix.rstrip('/')}/{rel}"
+
+    def report_checkpoints(self) -> list[int]:
+        """Report every complete checkpoint not reported yet, oldest first. A step the console refuses (409: the run
+        has ended, or the step is stored elsewhere) or that failed 3 times is not tried again. Returns the steps sent."""
+        if not (self.run_id and self.console and self.console_token):
+            return []
+        with self._lock:
+            ckpt = self.run_dir / "checkpoints"
+            steps = sorted((step_number(p), p) for p in ckpt.glob("step_*") if step_number(p) is not None) if ckpt.is_dir() else []
+            mean = (self.progress().get("steps") or [{}])[0].get("reward_mean")
+            sent = []
+            for n, p in steps:
+                if n in self.checkpoints_sent or not complete(p):
+                    continue
+                body = {"step": n, "artifact_uri": self.artifact_uri(p), "metrics": {} if mean is None else {"reward_mean": mean}}
+                code, _ = http_json("POST", f"{self.console}/training-runs/{self.run_id}/checkpoints", self.console_token, body)
+                tries = self._tries[n] = self._tries.get(n, 0) + 1
+                if 200 <= code < 300:
+                    self.checkpoints_sent.add(n)
+                    sent.append(n)
+                    print(f"[drums_rl] reported checkpoint step {n} to the Drums console", flush=True)
+                else:
+                    print(f"[drums_rl] report checkpoint step {n}: {'unreachable' if code == 0 else code}", flush=True)
+                    if code in (400, 403, 404, 409) or tries >= 3:
+                        self.checkpoints_sent.add(n)        # not retried: the answer will not change
+            return sent
 
     def __enter__(self):
         if not (self.run_id and self.url and self.token):
@@ -512,10 +574,12 @@ class Reporter:
     def _loop(self) -> None:
         while not self._stop.wait(self.every_s):
             self._call("PATCH", f"/v1/runs/{self.id}", self.progress())
+            self.report_checkpoints()
 
     def close(self, status: str, reason: str) -> None:
         self._stop.set()
         if self.id:
+            self.report_checkpoints()               # the last checkpoint, before the console run ends
             self._call("POST", f"/v1/runs/{self.id}/close", {**self.progress(), "status": status, "reason": reason[:500]})
 
     def __exit__(self, *exc):

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Checkpoints reach the Drums console, and a checkpoint can be served.**
+  - With `[drums] console_api`, `train` reports every complete checkpoint to the console run: its step, the mean
+    reward, and `modal://<runs volume>/...` or `file://<host>/...`. Each step is reported once; a refused report is
+    not retried.
+  - `templates/modal/serve.py` serves the base model or an exported checkpoint as a keyed OpenAI-compatible vLLM
+    endpoint, with the recipe's tool and reasoning parsers, on one H200, at most one container, scale to zero and a
+    timeout.
+  - `serve.py register` waits until the endpoint answers, then reports the console deployment live, or stopped.
+  - `run.sh` passes `DRUMS_CONSOLE_API` / `DRUMS_CONSOLE_TOKEN` and the checkpoint location prefix to Docker.
+  - Tests: `tests/test_reporter.py`, `tests/test_serving.py`.
 - **The GPU templates report to the Drums console.** With `[drums] training_run_id` (written by the console into the
   run's `rl-config.toml`), `train` opens a gateway run linked to that console run (`POST /v1/runs` with an
   `Idempotency-Key`, so a retried container continues the same run), heartbeats the last complete checkpoint's step

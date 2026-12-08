@@ -27,6 +27,11 @@ start_deadline_min = 20
 # Modal: the name of a Modal Secret you create with DRUMS_URL and DRUMS_TOKEN (docs: "create the secret").
 # gpu-box: DRUMS_URL and DRUMS_TOKEN are read from the environment of run.sh instead.
 modal_secret = "drums"
+# The Drums console writes these two into a run's config: the console run this trainer executes (its train command
+# opens a gateway run with it, so the run page follows), and the project's console API, where every complete
+# checkpoint is reported (the key needs training:write). Leave them out for a run that does not report.
+# training_run_id = "<a console training run id>"
+# console_api = "https://console.drums.run/api/w/<workspace>/projects/<project>"
 
 [tasks]
 # A drums_tasks.split output (or any directory with a tasks.jsonl), copied to the runs volume by `prepare`.
@@ -74,3 +79,11 @@ drums_sdk = "drums-sdk==0.3.0"
 app = "drums-rl"
 weights_volume = "drums-rl-weights"
 runs_volume = "drums-rl-runs"
+
+[serve]
+# templates/modal/serve.py: an OpenAI-compatible vLLM endpoint for the base model or a checkpoint of this run.
+gpu = "H200:1"                       # a 27B model in bf16 fits on one H200 with room for the 32k context
+max_containers = 1
+scaledown_min = 15                   # scale to zero after this many minutes without a request
+timeout_h = 4                        # a container never lives longer than this
+secret = "drums-serve"               # a Modal Secret with DRUMS_SERVE_KEY, the key callers send

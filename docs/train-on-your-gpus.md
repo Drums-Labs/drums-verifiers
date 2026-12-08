@@ -270,6 +270,48 @@ and they count toward the total.
 
 The ledger is an estimate from list prices. Your Modal invoice (or your provider's) is the record.
 
+On Modal, each train attempt also has Modal's own timeout: `[budget] hours` plus 30 minutes (at most 24 h). That
+stops an attempt whose runner hangs and never reads the ledger again. Modal retries a failed attempt at most twice.
+
+## Reporting to the Drums console
+
+A run queued in the Drums console gets a generated `rl-config.toml` with `[drums] training_run_id` and
+`[drums] console_api`. With them, `train`:
+
+- opens a gateway run (`POST /v1/runs` with the id and an `Idempotency-Key`, at `DRUMS_REPORT_URL` or `DRUMS_URL`);
+- sends the step and the mean reward once a minute;
+- reports every complete checkpoint to the console (`POST <console_api>/training-runs/<id>/checkpoints`, with the
+  step, the mean reward and where the weights are: `modal://<runs volume>/<run>/checkpoints/step_<n>` on Modal,
+  `file://<host><runs dir>/...` on a GPU box);
+- closes the run when the command ends cleanly.
+
+The key (`DRUMS_REPORT_TOKEN` / `DRUMS_CONSOLE_TOKEN`, by default `DRUMS_TOKEN`) needs `training:write` for the
+checkpoints. A reporting failure is printed and never stops training.
+
+## Serving a checkpoint
+
+`templates/modal/serve.py` serves the base model or an exported checkpoint with vLLM. It uses the recipe's serving
+settings (tool parser `qwen3_coder`, reasoning parser `qwen3`, 32k context), so the model answers with the tool calls
+it was trained with. The server is OpenAI-compatible, runs in your Modal account and is keyed: only callers with
+`DRUMS_SERVE_KEY` get an answer.
+
+```bash
+modal secret create drums-serve DRUMS_SERVE_KEY="$(openssl rand -hex 32)"   # once; keep the value
+modal run templates/modal/app.py::export --step 12        # a checkpoint only: DCP -> HF safetensors (CPU, ~8 min)
+export DRUMS_DEPLOYMENT_ID=<the deployment id from the console>   # request a self-hosted deployment there first
+export DRUMS_SERVE_MODEL=step_12                          # or base
+modal deploy templates/modal/serve.py
+python templates/modal/serve.py register                  # waits for /v1/models, then reports it live
+```
+
+`register` needs `DRUMS_SERVE_KEY` and a console key with `training:write` in the shell. It reports the endpoint
+`https://<...>.modal.run/v1` to the console. The served model name is the deployment id.
+
+- **Limits:** `[serve]` sets the GPU (one H200 by default), one container at most, scale to zero after
+  `scaledown_min` minutes without a request, and a container lifetime of `timeout_h`.
+- **Stop it:** `modal app stop drums-serve-<first 8 of the id>`, then
+  `python templates/modal/serve.py register --status stopped`.
+
 ## What D1 measured
 
 Modal list prices on 2026-11-16, no region pin: H200 4.54 USD/GPU-hour, B200 6.25, CPU 0.0473 per core-hour, memory
