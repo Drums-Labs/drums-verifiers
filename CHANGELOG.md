@@ -18,6 +18,15 @@
   - The coordinate space is logged once per process and recorded in every record row (`coordinates`).
   - The training recipe sets `relative_1000` for its Qwen3.5 model, and evaluation inherits it. A recipe with this key
     needs this drums-verifiers.
+- **A scan's and an evaluation's desktops count toward the run.** In run 2 (2026-12-08) the 345 desktops of
+  `modal run app.py::evaluate` (the step-0 scan and a base pilot) carried no label, so the console attributed them to
+  no run. The console counts a run's desktops by the labels of its trainer runs. Now every command of a console run
+  uses one label, `run-<first 8 of the console run id>` (or `[drums] run_label`):
+  - `train` opens its gateway run with that label;
+  - `scan` and `evaluate` put it on their desktops (`X-Drums-Run-Label`, through the environment of prime-rl's env
+    workers). They open no gateway run.
+
+  Only desktops from the gateway the run reports to are labelled; without a training run nothing changes.
 
 - **The trainer stops when Drums ends the run.** Run bef5b925 (2026-12-08) reached its console USD cap at 15:46:52Z.
   Drums cancelled it and refused new desktops with 403 `budget_exceeded`. The trainer then retried refused episodes

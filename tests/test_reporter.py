@@ -488,3 +488,44 @@ def test_a_checkpoint_carries_its_own_steps_mean_reward_not_the_recent_traces(en
         assert [x["body"]["metrics"] for x in c.calls] == [{"reward_mean": 0.215}, {"reward_mean": 0.266}, {}]
     finally:
         c.close()
+
+
+# ---- side commands (scan, evaluate) carry the run's label -------------------------------------------------------------
+
+def test_the_run_label_comes_from_the_console_run_or_the_config(env):
+    assert R.run_label(config()) == "run-0f6c3a52"
+    c = config()
+    c["drums"]["run_label"] = "my-run"
+    assert R.run_label(c) == "my-run"
+    assert R.run_label(config(run_id="")) is None
+
+
+def test_the_train_commands_gateway_run_opens_with_that_label(env, gateway, monkeypatch):
+    monkeypatch.setenv("DRUMS_URL", gateway.url)
+    monkeypatch.setenv("DRUMS_TOKEN", TOKEN)
+    run_dir = env / "runs" / "train"
+    with R.Reporter(config(), run_dir, run_dir / "rec.jsonl", every_s=60) as rep:
+        rep.close("completed", "done")
+    opened = [c for c in gateway.calls if c["method"] == "POST" and c["path"] == "/v1/runs"]
+    assert opened and opened[0]["body"]["label"] == "run-0f6c3a52"
+
+
+def test_a_side_commands_desktops_carry_the_label_and_it_is_removed_after(env, gateway, monkeypatch):
+    monkeypatch.setenv("DRUMS_URL", gateway.url)
+    monkeypatch.setenv("DRUMS_TOKEN", TOKEN)
+    with R.side_command_label(config()):
+        assert R.os.environ["DRUMS_RUN_LABEL"] == "run-0f6c3a52"
+        assert R.child_env()["DRUMS_RUN_LABEL"] == "run-0f6c3a52"
+    assert "DRUMS_RUN_LABEL" not in R.os.environ
+    assert gateway.calls == []                       # no gateway run is opened by a side command
+
+
+def test_no_label_without_a_run_or_for_desktops_from_another_host(env, gateway, monkeypatch):
+    monkeypatch.setenv("DRUMS_URL", gateway.url)
+    monkeypatch.setenv("DRUMS_TOKEN", TOKEN)
+    with R.side_command_label(config(run_id="")):
+        assert "DRUMS_RUN_LABEL" not in R.os.environ
+    monkeypatch.setenv("DRUMS_URL", "http://127.0.0.1:7070")
+    monkeypatch.setenv("DRUMS_REPORT_URL", gateway.url)
+    with R.side_command_label(config()):
+        assert "DRUMS_RUN_LABEL" not in R.os.environ
