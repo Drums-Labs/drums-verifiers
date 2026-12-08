@@ -423,3 +423,68 @@ def test_each_step_row_counts_its_own_rollouts(env):
     checkpoint(run_dir, 1)
     later = rep.progress()                                    # step 1 just reached: none of its own yet
     assert later["step"] == 1 and later["steps"][0]["rollouts"] == 0 and later["rollouts_total"] == 3
+
+
+# ---- prime-rl's own per-step figures ----------------------------------------------------------------------------------
+
+def trainer_metrics(run_dir: Path, steps: dict, partial: bool = False) -> None:
+    """prime-rl's file monitor, as run 0da0cf55 wrote it: step rows among many rows without a step."""
+    p = run_dir / "monitors" / "file" / "metrics.jsonl"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    lines = [json.dumps({"concurrency/capacity": 32})]
+    for n, (all_mean, trained_mean, attempts, no_signal) in steps.items():
+        lines.append(json.dumps({"step": n, "time/step": 900.0}))
+        lines.append(json.dumps({"step": n, "train/agg/all/agent/reward/mean": all_mean,
+                                 "train/agg/effective/agent/reward/mean": trained_mean,
+                                 "rollout/attempts": attempts, "rollout/no_signal": no_signal}))
+    p.write_text("\n".join(lines) + "\n" + ('{"step": 9, "train/agg/al' if partial else ""))
+
+
+def test_trainer_steps_reads_the_mean_over_all_episodes_and_the_zero_advantage_share(env):
+    run_dir = env / "runs" / "train"
+    assert R.trainer_steps(run_dir) == {}
+    trainer_metrics(run_dir, {1: (0.2152777, 0.421875, 288, 160), 5: (0.6417525, 0.578125, 776, 648)}, partial=True)
+    t = R.trainer_steps(run_dir)
+    assert sorted(t) == [1, 5]                                  # the half-written line is skipped
+    assert t[1] == {"reward_mean": 0.2152777, "reward_mean_trained": 0.421875, "rollouts": 288,
+                    "zero_advantage_share": pytest.approx(160 / 288)}
+    assert t[5]["zero_advantage_share"] == pytest.approx(0.835, abs=1e-3)
+
+
+def test_heartbeats_send_each_trainer_step_once_with_its_own_figures(env, gateway, monkeypatch):
+    monkeypatch.setenv("DRUMS_URL", gateway.url)
+    monkeypatch.setenv("DRUMS_TOKEN", TOKEN)
+    run_dir = env / "runs" / "train"
+    records(run_dir / "rec.jsonl", [1.0, 0.0, 1.0, 1.0])
+    trainer_metrics(run_dir, {1: (0.25, 0.5, 288, 160)})
+    with R.Reporter(config(), run_dir, run_dir / "rec.jsonl", every_s=60) as rep:
+        rep._send("PATCH", f"/v1/runs/{rep.id}", rep.progress())
+        trainer_metrics(run_dir, {1: (0.25, 0.5, 288, 160), 2: (0.375, 0.5, 352, 181)})
+        rep._send("PATCH", f"/v1/runs/{rep.id}", rep.progress())
+        rep._send("PATCH", f"/v1/runs/{rep.id}", rep.progress())
+        rep.close("completed", "done")
+    beats = [c["body"] for c in gateway.calls if c["method"] == "PATCH"]
+    assert [[s["step"] for s in b.get("steps", [])] for b in beats] == [[1], [2], []]
+    assert beats[0]["steps"][0] == {"step": 1, "reward_mean": 0.25, "zero_advantage_share": pytest.approx(160 / 288),
+                                    "rollouts": 288, "desktops_provisioned": 128}
+    assert beats[1]["last_reward_mean"] == 0.375 and beats[1]["last_zero_advantage_share"] == pytest.approx(181 / 352)
+    assert "steps" not in gateway.calls[-1]["body"]               # the close re-sends nothing
+
+
+def test_a_checkpoint_carries_its_own_steps_mean_reward_not_the_recent_traces(env, monkeypatch):
+    c = Console()
+    try:
+        monkeypatch.setenv("DRUMS_TOKEN", TOKEN)
+        cfg_ = config()
+        cfg_["drums"]["console_api"] = c.url
+        run_dir = env / "runs" / "train"
+        records(run_dir / "rec.jsonl", [0.0] * 10)                   # the newest traces: a different, later mix
+        trainer_metrics(run_dir, {1: (0.215, 0.42, 288, 160), 2: (0.266, 0.55, 352, 181)})
+        checkpoint(run_dir, 1)
+        checkpoint(run_dir, 2)
+        checkpoint(run_dir, 3)                                       # prime-rl has not logged step 3 yet
+        rep = R.Reporter(cfg_, run_dir, run_dir / "rec.jsonl")
+        assert rep.report_checkpoints() == [1, 2, 3]
+        assert [x["body"]["metrics"] for x in c.calls] == [{"reward_mean": 0.215}, {"reward_mean": 0.266}, {}]
+    finally:
+        c.close()

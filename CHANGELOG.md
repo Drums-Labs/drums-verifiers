@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **The console shows prime-rl's own numbers per step.** The reporter reads prime-rl's file monitor
+  (`<run>/monitors/file/metrics.jsonl`) and sends each step once, with:
+  - `reward_mean`: the mean over every episode scored for that step (`train/agg/all`);
+  - `zero_advantage_share`: `rollout/no_signal` over `rollout/attempts`;
+  - `rollouts`: the step's attempts.
+
+  The newest step also becomes the run's last reward and zero-advantage share. A checkpoint's `reward_mean` is now
+  its own step's figure. Before this, both were the mean of the newest 256 traces, which mixes steps: on run
+  0da0cf55 that showed 0.29 for step 1, against 0.42 on prime-rl's step line and 0.215 over all its episodes.
+  Before the first step, or without the monitor file, the reporter behaves as before. prime-rl's step line prints
+  the trained batch's mean, which counts only groups with a reward signal and so sits near 0.5; it stays in the
+  log only.
 - **A reported run's desktops carry the run.** Once `train` has opened its gateway run, it puts `DRUMS_RUN_ID` and
   `DRUMS_RUN_LABEL` in the environment prime-rl's env workers inherit, and `drums_verifiers.sdk` sends them as
   `X-Drums-Run-Id` / `X-Drums-Run-Label` on every desktop create (drums-sdk 0.3.0 and 0.4.0). The gateway then
