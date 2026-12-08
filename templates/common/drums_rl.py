@@ -454,11 +454,88 @@ def cmd_smoke(cfg: dict, a) -> None:
     print("smoke passed: one step, one weight sync, one checkpoint", flush=True)
 
 
+# --- reporting to the Drums console (a console training run's id in [drums] training_run_id) ----------------------
+
+class Reporter:
+    """Opens a gateway trainer run linked to the console training run, heartbeats the last complete checkpoint's step
+    and the mean reward of the newest scored traces once a minute, and closes it when the train command ends cleanly.
+    A crash does not close it: the retry opens with the same Idempotency-Key, gets the same run back and goes on; a
+    trainer that never comes back is marked lost by the gateway. Off when there is no training_run_id. The URL and key
+    are DRUMS_REPORT_URL / DRUMS_REPORT_TOKEN (default DRUMS_URL / DRUMS_TOKEN: a Drums gateway URL and API key); a
+    reporting failure is printed and never stops training."""
+
+    def __init__(self, cfg: dict, run_dir: Path, record: Path, every_s: float = 60.0):
+        self.run_id = cfg["drums"].get("training_run_id") or os.environ.get("DRUMS_TRAINING_RUN_ID") or ""
+        self.url = (os.environ.get("DRUMS_REPORT_URL") or os.environ.get("DRUMS_URL") or "").rstrip("/")
+        self.token = os.environ.get("DRUMS_REPORT_TOKEN") or os.environ.get("DRUMS_TOKEN") or ""
+        self.cfg, self.run_dir, self.record, self.every_s = cfg, run_dir, record, every_s
+        self.id: str | None = None
+        self._stop = threading.Event()
+
+    def _call(self, method: str, path: str, body: dict, key: str | None = None) -> dict | None:
+        import urllib.request
+        headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
+        if key:
+            headers["Idempotency-Key"] = key
+        req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(), method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.loads(r.read() or b"{}")
+        except Exception as e:  # never stop training for a report; never print the token
+            print(f"[drums_rl] report {method} {path.split('/')[2] if path.count('/') > 1 else path}: {type(e).__name__} {getattr(e, 'code', '')}", flush=True)
+            return None
+
+    def progress(self) -> dict:
+        last = latest_complete(self.run_dir)
+        rows = read_records(self.record) if self.record.exists() else []
+        rewards = [float(r["reward"]) for r in rows[-256:] if r.get("reward") is not None]
+        out = {"step": (step_number(last) or 0) if last else 0, "rollouts_total": len(rows)}
+        if rewards:
+            out["steps"] = [{"step": out["step"], "reward_mean": sum(rewards) / len(rewards)}]
+        return out
+
+    def __enter__(self):
+        if not (self.run_id and self.url and self.token):
+            return self
+        r = self.cfg["run"]
+        body = {"kind": "training", "name": f"{r['name']} ({self.cfg['model']['repo']})"[:120], "training_run_id": self.run_id,
+                "model": self.cfg["model"]["repo"], "trainer": "prime-rl", "total_steps": int(r["max_steps"]),
+                "desktops_provisioned": int(self.cfg["tasks"]["desktops"]),
+                "config": {"revision": self.cfg["model"].get("revision"), "drums_verifiers": self.cfg.get("image", {}).get("drums_verifiers")}}
+        opened = self._call("POST", "/v1/runs", body, key=f"drums-rl-{self.run_id}")
+        self.id = (opened or {}).get("id")
+        if self.id:
+            print(f"[drums_rl] reporting to Drums as trainer run {self.id}", flush=True)
+            threading.Thread(target=self._loop, daemon=True).start()
+        return self
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self.every_s):
+            self._call("PATCH", f"/v1/runs/{self.id}", self.progress())
+
+    def close(self, status: str, reason: str) -> None:
+        self._stop.set()
+        if self.id:
+            self._call("POST", f"/v1/runs/{self.id}/close", {**self.progress(), "status": status, "reason": reason[:500]})
+
+    def __exit__(self, *exc):
+        self._stop.set()
+        return False
+
+
 def cmd_train(cfg: dict, a) -> int:
     run_dir = runs_dir() / cfg["run"]["name"]
     ids, tdir = tasks("train")
     p = write_toml(render_train(cfg, ids, tdir), runs_dir() / "configs" / "train.toml")
     check_harness(p.read_text())
+    with Reporter(cfg, run_dir, run_dir / "drums-record.jsonl") as rep:
+        rc = _train(cfg, a, run_dir, p)
+        stopped = run_dir / "STOPPED"
+        rep.close("completed", json.loads(stopped.read_text())["reason"] if stopped.exists() else "the train command finished")
+    return rc
+
+
+def _train(cfg: dict, a, run_dir: Path, p: Path) -> int:
     probe = Meter(cfg, "train", *gpu_kind(cfg))
     reason = probe.over()
     if reason:
