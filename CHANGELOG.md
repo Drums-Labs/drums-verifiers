@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **The GPU templates report to the Drums console.** With `[drums] training_run_id` (written by the console into the
+  run's `rl-config.toml`), `train` opens a gateway run linked to that console run (`POST /v1/runs` with an
+  `Idempotency-Key`, so a retried container continues the same run), heartbeats the last complete checkpoint's step
+  and the mean reward once a minute, and closes it when the command ends cleanly. `DRUMS_REPORT_URL` /
+  `DRUMS_REPORT_TOKEN` override `DRUMS_URL` / `DRUMS_TOKEN`. A reporting failure is printed and never stops training.
+  Modal's `download` gets the secret, so `HF_TOKEN` reaches a gated model; `run.sh` passes the report variables to
+  Docker. `tests/test_reporter.py` covers it against a stand-in gateway.
+- **Modal stops a train attempt after the hours budget.** The train function's timeout is `[budget] hours` plus 30
+  minutes (at most 24 h; 24 h when `hours` is 0), so an attempt whose runner hangs past the budget is ended by Modal.
+
 - **Works with drums-sdk 0.4.0.** SDK 0.4.0 retries 429 Overloaded inside the client for up to 60 s by default. On top
   of `DrumsEnv`'s own admission wait this stretched every refused create or fork by the SDK's budget, and the waits
   never reached the episode's `admission_waits`; a fresh install (which resolves 0.4.0) failed two tests. The client
