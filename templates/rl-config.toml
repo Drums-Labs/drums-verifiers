@@ -32,6 +32,10 @@ modal_secret = "drums"
 # checkpoint is reported (the key needs training:write). Leave them out for a run that does not report.
 # training_run_id = "<a console training run id>"
 # console_api = "https://console.drums.run/api/w/<workspace>/projects/<project>"
+# Episode videos (with console_api): a few episodes per step are recorded as small WebP stills and the best, median and
+# worst of each step's sample are shown on the run page. The run page can turn it off; so can this switch.
+# episode_videos = true
+# episode_sample = 0.06              # share of rollouts whose frames are kept until their step is reported
 
 [tasks]
 # A drums_tasks.split output (or any directory with a tasks.jsonl), copied to the runs volume by `prepare`.

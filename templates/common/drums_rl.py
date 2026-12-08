@@ -20,6 +20,7 @@ from the environment only; nothing here reads, prints or writes them.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -568,6 +569,84 @@ def trainer_steps(run_dir: Path) -> dict[int, dict]:
     return out
 
 
+# --- episode videos (drums_verifiers/episodes.py writes the frames; the runner picks, uploads and deletes them) -------
+
+EPISODE_BYTES_MAX = 2_400_000      # the console takes 2.5 MB of frames per episode
+EPISODE_FRAMES_MAX = 120
+EPISODES_KEPT_MAX = 200          # sampled episodes waiting on disk for their step
+
+
+def read_episode(d: Path) -> dict | None:
+    """A finished episode directory (meta.json written last) as {meta, frames, actions, width, height}; None while the
+    episode runs. The action stored with frame k produced it, so it is what the model did after frame k-1."""
+    try:
+        meta = json.loads((d / "meta.json").read_text())
+    except (OSError, ValueError):
+        return None
+    frames = sorted(d.glob("[0-9][0-9][0-9].webp"))
+    if not frames:
+        return None
+    infos = []
+    for f in frames:
+        try:
+            infos.append(json.loads(f.with_suffix(".json").read_text()))
+        except (OSError, ValueError):
+            infos.append({})
+    t0 = next((i.get("t") for i in infos if isinstance(i.get("t"), (int, float))), None)
+    actions = []
+    for k in range(1, len(infos)):
+        a, t = infos[k].get("action"), infos[k].get("t")
+        row = {"action": a if isinstance(a, dict) else {"type": str(a or "action")}}
+        if isinstance(t, (int, float)) and t0 is not None:
+            row["t"] = round(max(0.0, t - t0), 3)
+        actions.append(row)
+    return {"dir": d, "meta": meta, "frames": frames, "actions": actions,
+            "width": int(infos[0].get("width") or 960), "height": int(infos[0].get("height") or 540)}
+
+
+def pick_episodes(episodes: list[dict]) -> list[tuple[str, dict]]:
+    """Best, median and worst reward of a step's sample. An episode with no reward (dropped, errored) is never picked;
+    fewer than three scored episodes give fewer picks."""
+    scored = sorted((e for e in episodes if isinstance(e["meta"].get("reward"), (int, float))),
+                    key=lambda e: (float(e["meta"]["reward"]), str(e["meta"].get("env"))))
+    if not scored:
+        return []
+    out = [("best", scored[-1])]
+    if len(scored) >= 2:
+        out.append(("worst", scored[0]))
+    if len(scored) >= 3:
+        out.append(("median", scored[(len(scored) - 1) // 2]))
+    return out
+
+
+def fit_frames(sizes: list[int], max_bytes: int = EPISODE_BYTES_MAX, max_frames: int = EPISODE_FRAMES_MAX) -> list[int]:
+    """Indices of the frames to send: all of them, or the most evenly spaced ones (first and last kept) that fit."""
+    n = len(sizes)
+    for k in range(min(n, max_frames), 1, -1):
+        keep = sorted({round(i * (n - 1) / (k - 1)) for i in range(k)})
+        if sum(sizes[i] for i in keep) <= max_bytes:
+            return keep
+    return [0] if n and sizes[0] <= max_bytes else []
+
+
+def episode_body(step: int, pick: str, e: dict, sampled: int) -> dict | None:
+    """The console's episode report (POST .../training-runs/<id>/episodes) for one picked episode, or None when no
+    frame fits."""
+    keep = fit_frames([f.stat().st_size for f in e["frames"]])
+    if not keep:
+        return None
+    m = e["meta"]
+    reward = m.get("reward")
+    return {
+        "step": step, "task": str(m.get("task") or ""), "episode_ref": re.sub(r"[^A-Za-z0-9._:-]", "-", str(m.get("env") or m.get("episode_id")))[:80],
+        "pick": pick, "sampled": sampled, "reward": reward, "passed": None if reward is None else float(reward) >= 1.0,
+        "frame_type": "image/webp", "width": min(960, e["width"]), "height": min(960, e["height"]), "frame_ms": 700,
+        "frames": [base64.b64encode(e["frames"][i].read_bytes()).decode() for i in keep],
+        # after a kept frame, what the model did next (the first action until the next kept frame)
+        "actions": [e["actions"][i] for i in keep if i < len(e["actions"])],
+    }
+
+
 class Reporter:
     """Opens a gateway trainer run linked to the console training run, heartbeats the last complete checkpoint's step
     and prime-rl's own per-step figures (trainer_steps; before the first step, the newest scored traces) once a minute, and closes it when the train command ends cleanly.
@@ -595,6 +674,12 @@ class Reporter:
         self._tries: dict[int, int] = {}
         self._stop = threading.Event()
         self._lock = threading.Lock()
+        on = str(cfg["drums"].get("episode_videos", True)).lower() not in ("false", "0", "off") and \
+            os.environ.get("DRUMS_EPISODE_VIDEOS", "on").lower() not in ("off", "0", "false")
+        self.episodes_dir: Path | None = (run_dir / "episodes") if on else None
+        self.episodes_on = False                # set once the console says this run records
+        self.episode_steps: set[int] = set()    # trainer steps whose episodes were handled
+        self.episodes_sent = 0
 
     def _call(self, method: str, path: str, body: dict, key: str | None = None) -> dict | None:
         code, out = http_json(method, self.url + path, self.token, body, key)
@@ -683,7 +768,10 @@ class Reporter:
             return sent
 
     def __enter__(self):
+        self.start_episodes()
         if not (self.run_id and self.url and self.token):
+            if self.episodes_on:
+                threading.Thread(target=self._loop, daemon=True).start()
             return self
         r = self.cfg["run"]
         body = {"kind": "training", "name": f"{r['name']} ({self.cfg['model']['repo']})"[:120], "training_run_id": self.run_id,
@@ -710,17 +798,91 @@ class Reporter:
 
     def _loop(self) -> None:
         while not self._stop.wait(self.every_s):
-            self._send("PATCH", f"/v1/runs/{self.id}", self.progress())
+            if self.id:
+                self._send("PATCH", f"/v1/runs/{self.id}", self.progress())
             self.report_checkpoints()
+            self.report_episodes()
+
+    def start_episodes(self) -> bool:
+        """Episode videos: ask the console whether this run records (the customer can turn it off on the run page),
+        and if so tell the env workers where to keep sampled frames (DRUMS_EPISODE_FRAMES; they are child processes
+        started after this). Off without the console, when switched off in the config or DRUMS_EPISODE_VIDEOS=off, or
+        when the console says no or does not answer."""
+        if not (self.episodes_dir and self.run_id and self.console and self.console_token):
+            return False
+        code, out = http_json("GET", f"{self.console}/training-runs/{self.run_id}/recording", self.console_token, None)
+        if not (200 <= code < 300 and (out or {}).get("record_episodes") is True):
+            print(f"[drums_rl] episode videos off for this run ({'the console said so' if 200 <= code < 300 else 'unreachable' if code == 0 else code})", flush=True)
+            return False
+        self.episodes_dir.mkdir(parents=True, exist_ok=True)
+        (self.episodes_dir / "OFF").unlink(missing_ok=True)
+        os.environ["DRUMS_EPISODE_FRAMES"] = str(self.episodes_dir)
+        os.environ["DRUMS_EPISODE_SAMPLE"] = str(self.cfg["drums"].get("episode_sample", os.environ.get("DRUMS_EPISODE_SAMPLE", "0.06")))
+        self.episodes_on = True
+        print(f"[drums_rl] episode videos on: sampling {os.environ['DRUMS_EPISODE_SAMPLE']} of rollouts", flush=True)
+        return True
+
+    def stop_episodes(self, why: str) -> None:
+        """Stop recording: the env workers see OFF and write nothing more; every kept frame is deleted."""
+        self.episodes_on = False
+        if self.episodes_dir and self.episodes_dir.is_dir():
+            (self.episodes_dir / "OFF").write_text(why[:200])
+            for d in self.episodes_dir.iterdir():
+                if d.is_dir():
+                    shutil.rmtree(d, ignore_errors=True)
+        print(f"[drums_rl] episode videos stopped: {why}", flush=True)
+
+    def report_episodes(self) -> int:
+        """When prime-rl has logged a new step, the episodes that finished since the last one are that step's sample:
+        the best, median and worst reward are uploaded and every sampled episode's frames are deleted. Returns how many
+        were sent. A refusal is not retried; `recording_off` stops recording for the run."""
+        if not (self.episodes_on and self.episodes_dir):
+            return 0
+        with self._lock:
+            new = [n for n in trainer_steps(self.run_dir) if n not in self.episode_steps]
+            if not new:
+                # no step yet (or no file monitor): keep at most EPISODES_KEPT_MAX sampled episodes on disk
+                dirs = sorted((d for d in self.episodes_dir.iterdir() if d.is_dir()), key=lambda d: d.stat().st_mtime)
+                for d in dirs[:max(0, len(dirs) - EPISODES_KEPT_MAX)]:
+                    shutil.rmtree(d, ignore_errors=True)
+                return 0
+            step = max(new)
+            self.episode_steps.update(new)
+            done = [e for e in (read_episode(d) for d in sorted(self.episodes_dir.iterdir()) if d.is_dir()) if e]
+            sent = 0
+            try:
+                for pick, e in pick_episodes(done):
+                    body = episode_body(step, pick, e, len(done))
+                    if body is None:
+                        continue
+                    code, out = http_json("POST", f"{self.console}/training-runs/{self.run_id}/episodes", self.console_token, body, timeout=60)
+                    if 200 <= code < 300:
+                        sent += 1
+                        continue
+                    reason = ((out or {}).get("details") or {}).get("reason")
+                    print(f"[drums_rl] report episode of step {step}: {'unreachable' if code == 0 else code}{f' ({reason})' if reason else ''}", flush=True)
+                    if code == 409 and reason == "recording_off":
+                        self.stop_episodes("the run's recording was turned off on the run page")
+                        return sent
+            finally:
+                for e in done:
+                    shutil.rmtree(e["dir"], ignore_errors=True)
+            self.episodes_sent += sent
+            if sent:
+                print(f"[drums_rl] reported {sent} episode video(s) of step {step} ({len(done)} sampled)", flush=True)
+            return sent
 
     def close(self, status: str, reason: str) -> None:
         self._stop.set()
+        self.report_episodes()                      # the last step's episodes, before the console run ends
         if self.id:
             self.report_checkpoints()               # the last checkpoint, before the console run ends
             self._send("POST", f"/v1/runs/{self.id}/close", {**self.progress(), "status": status, "reason": reason[:500]})
 
     def __exit__(self, *exc):
         self._stop.set()
+        if self.episodes_on and os.environ.get("DRUMS_EPISODE_FRAMES") == str(self.episodes_dir):
+            os.environ.pop("DRUMS_EPISODE_FRAMES", None)
         if self.id and os.environ.get("DRUMS_RUN_ID") == self.id:
             os.environ.pop("DRUMS_RUN_ID", None)
             os.environ.pop("DRUMS_RUN_LABEL", None)
