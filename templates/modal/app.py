@@ -11,6 +11,8 @@ only serves the desktops, through the URL and key in a Modal Secret you create.
     modal run templates/modal/app.py::export                       the last complete checkpoint -> HF safetensors (CPU)
     modal run templates/modal/app.py::spend                        what the GPUs cost so far (the ledger)
 
+To serve the base model or an exported checkpoint as an OpenAI-compatible endpoint: templates/modal/serve.py.
+
 The one config file is templates/rl-config.toml (or $DRUMS_RL_CONFIG). The work itself is templates/common/drums_rl.py,
 the same runner templates/gpu-box uses. Guide: docs/train-on-your-gpus.md.
 """
