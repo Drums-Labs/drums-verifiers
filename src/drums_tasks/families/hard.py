@@ -24,7 +24,7 @@ import gzip
 import io
 
 from ..core import HOME, Spec, office_write, phrase, pick, sha256, write_file_steps
-from ..data import CITIES, FIRST, LAST, PRODUCTS, WORDS, csv_bytes, docx_bytes, sentence, xlsx_bytes
+from ..data import CITIES, FIRST, LAST, PRODUCTS, csv_bytes, docx_bytes, sentence, xlsx_bytes
 from .lib import digest, tilde
 
 BASES = [f"{HOME}/Documents", f"{HOME}/Desktop"]
