@@ -260,8 +260,18 @@ pool for 8 hours of full-parameter training.**
 
 ## Budget and stopping
 
-Every GPU function writes a heartbeat to `<runs>/spend.jsonl` once a minute: what it is, the GPU type and count, and
-the hourly price from `[prices]` times the region factor. `spend` prints the totals. The train function checks the
+Every GPU function writes a heartbeat to `<runs>/spend.jsonl` once a minute: what it is, the GPU type and count, the
+hourly price times the region factor, and the cost so far. `spend` prints the totals.
+
+The meter counts what Modal bills:
+
+- **Rates.** `launch` reads Modal's current rates (`modal billing rates`) and saves them as `<runs>/rates.json`. They
+  override `[prices]`. When they cannot be read, `[prices]` counts, so keep it current.
+- **Memory.** Modal bills the larger of the memory requested and the memory the container uses. The meter reads the
+  container's use every minute and charges the same. Where it cannot read it, it charges the request times
+  `[prices] memory_margin` (3 by default). Run 0da0cf55 asked for 256 GiB on 8 x H200 and was billed for about 650.
+
+The train function checks the The train function checks the
 ledger every minute. When the **total** across scan, smoke, train and evaluations reaches `[budget] usd`, or the train
 attempts' own wall clock reaches `[budget] hours`, it stops prime-rl (SIGTERM, then SIGKILL after 120 s) and writes
 `<run>/STOPPED`. It then exits normally, so Modal does not retry it. The last complete checkpoint is the result:
@@ -316,7 +326,8 @@ python templates/modal/serve.py register                  # waits for /v1/models
 
 Modal list prices on 2026-11-16, no region pin: H200 4.54 USD/GPU-hour, B200 6.25, CPU 0.0473 per core-hour, memory
 0.008 per GiB-hour, volumes 0.09 per GiB-month. An 8 x H200 container with 32 cores and 256 GiB costs 39.88 USD/h; 8 x
-B200 costs 53.56 USD/h. Dollar figures below are estimates from GPU-hours and timestamps.
+B200 costs 53.56 USD/h. Dollar figures below are estimates from GPU-hours and timestamps. On 2026-12-08 the rates were
+H200 4.99 and B200 7.49, and memory was billed at about 2.6 times the request, so the same container cost about 46.7 USD/h.
 
 | phase | measured | cost |
 |---|---|---|

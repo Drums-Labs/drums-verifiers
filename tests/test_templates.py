@@ -140,9 +140,9 @@ def test_refs_main_is_written_for_a_pinned_snapshot(tmp_path):
 def test_prices_regions_and_the_ledger(env, monkeypatch):
     tmp, *_ = env
     c = cfg()
-    assert R.usd_per_hour(c, "NVIDIA H200", 8, 32, 256) == pytest.approx(8 * 4.54 + 32 * 0.0473 + 256 * 0.008)  # 39.88 (D1)
+    assert R.usd_per_hour(c, "NVIDIA H200", 8, 32, 256) == pytest.approx(8 * 4.99 + 32 * 0.0473 + 256 * 0.008)  # 43.48
     c2 = {**c, "gpus": {**c["gpus"], "region": "us-east"}}
-    assert R.usd_per_hour(c2, "NVIDIA B200", 8, 32, 256) == pytest.approx(1.75 * (50 + 32 * 0.0473 + 256 * 0.008))
+    assert R.usd_per_hour(c2, "NVIDIA B200", 8, 32, 256) == pytest.approx(1.75 * (8 * 7.49 + 32 * 0.0473 + 256 * 0.008))
     with pytest.raises(ValueError, match="no price"):
         R.usd_per_hour(c, "NVIDIA A10G", 1, 4, 16)
     monkeypatch.setenv("DRUMS_RL_PLATFORM", "gpu-box")
@@ -167,7 +167,8 @@ def test_the_meter_stops_at_the_budget(env, monkeypatch):
     stopped = []
     with R.Meter(c, "train", 32, 256, limits=True, every_s=0.05) as m:
         m.on_limit = lambda: stopped.append(True)
-        m.row["t0"] -= 3600                      # pretend this attempt has run for an hour (about 40 USD)
+        m.row["t0"] -= 3600                      # pretend this attempt has run for an hour (about 45 USD)
+        m._last -= 3600
         deadline = time.time() + 5
         while not stopped and time.time() < deadline:
             time.sleep(0.05)
@@ -288,3 +289,41 @@ def test_train_resumes_past_a_partial_step_and_a_budget_stop_is_not_a_failure(en
     c["budget"] = {"usd": 30, "hours": 0}
     calls.clear()
     assert R.cmd_train(c, a) == 0 and calls == []                  # over budget: refuses to start
+
+
+def test_the_meter_counts_modals_rates_from_launch_over_stale_config_prices(env):
+    tmp, *_ = env
+    c = cfg()
+    c["prices"] = {**c["prices"], "H200": 4.54}                       # what the config said before 2026-12
+    assert R.usd_per_hour(c, "NVIDIA H200", 8, 0, 0) == pytest.approx(8 * 4.54)
+    rates = tmp / "runs" / "rates.json"
+    rates.parent.mkdir(parents=True, exist_ok=True)
+    rates.write_text(json.dumps({"prices": {"H200": 4.99, "H100": 4.29, "cpu_core_hour": 0.0473, "memory_gib_hour": 0.008}}))
+    assert R.usd_per_hour(c, "NVIDIA H200", 8, 0, 0) == pytest.approx(8 * 4.99)
+    rates.write_text("{not json")
+    assert R.usd_per_hour(c, "NVIDIA H200", 8, 0, 0) == pytest.approx(8 * 4.54)   # unreadable: the config counts
+
+
+def test_the_meter_bills_memory_as_modal_does(env, monkeypatch):
+    """Run 0da0cf55 asked for 256 GiB and Modal billed about 657: the larger of the request and the use."""
+    tmp, *_ = env
+    monkeypatch.setattr(R, "gpu_info", lambda: ("NVIDIA H200", 8))
+    c = cfg()
+    base = 8 * 4.99 + 32 * 0.0473
+    monkeypatch.setattr(R, "memory_used_gib", lambda: 657.0)
+    m = R.Meter(c, "train", 32, 256)
+    m._last -= 3600
+    m.beat()
+    assert m.row["usd"] == pytest.approx(base + 657 * 0.008, rel=1e-3) and m.row["mem_gib"] == 657.0
+    monkeypatch.setattr(R, "memory_used_gib", lambda: 100.0)                # under the request: the request is billed
+    m2 = R.Meter(c, "train", 32, 256)
+    m2._last -= 3600
+    m2.beat()
+    assert m2.row["usd"] == pytest.approx(base + 256 * 0.008, rel=1e-3)
+    monkeypatch.setattr(R, "memory_used_gib", lambda: None)                 # cannot read it: request x memory_margin
+    m3 = R.Meter(c, "train", 32, 256)
+    m3._last -= 3600
+    m3.beat()
+    assert m3.row["usd"] == pytest.approx(base + 256 * 3.0 * 0.008, rel=1e-3)
+    ledger = tmp / "runs" / "spend.jsonl"
+    assert R.spent(ledger)[0] == pytest.approx(m.row["usd"] + m2.row["usd"] + m3.row["usd"], rel=1e-3)
