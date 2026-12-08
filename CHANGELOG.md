@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **The budget counts what Modal bills.** Run 0da0cf55's meter put the train container at about 39.9 USD/h; Modal
+  billed about 46.7. There were two reasons. The H200 rate had risen from 4.54 to 4.99. Memory is billed as the larger
+  of the request and the use, and the run used about 650 GiB against 256 requested. The fix:
+  - `launch` reads Modal's current rates and they override `[prices]`. The config's prices are now 4.99 (H200) and
+    7.49 (B200).
+  - The meter charges memory as Modal does, from the container's own use, or the request times the new
+    `[prices] memory_margin` (3) where use cannot be read.
+  - Ledger rows carry their accrued cost; rows from older versions are still counted as before.
+  - Two meters started in the same second no longer overwrite each other's ledger row.
+
 - **The console shows prime-rl's own numbers per step.** The reporter reads prime-rl's file monitor
   (`<run>/monitors/file/metrics.jsonl`) and sends each step once, with:
   - `reward_mean`: the mean over every episode scored for that step (`train/agg/all`);

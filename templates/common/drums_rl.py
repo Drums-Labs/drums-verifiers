@@ -29,6 +29,7 @@ import signal
 import subprocess
 import sys
 import threading
+import uuid
 import time
 import tomllib
 from pathlib import Path
@@ -221,15 +222,45 @@ def region_multiplier(region: str) -> float:
     return 1.15 if region in BROAD_REGIONS else 1.75
 
 
+RATES_FILE = "rates.json"
+
+
+def prices(cfg: dict) -> dict:
+    """[prices] of the config, overridden by the rates `launch` read from Modal at launch (`modal billing rates`, saved
+    as <runs>/rates.json), so the meter charges what Modal bills even when the config's prices are stale. On a GPU box
+    the config alone counts."""
+    p = dict(cfg["prices"])
+    if os.environ.get("DRUMS_RL_PLATFORM") == "gpu-box":
+        return p
+    try:
+        live = json.loads((runs_dir() / RATES_FILE).read_text()).get("prices") or {}
+    except (OSError, ValueError):
+        return p
+    p.update({k: float(v) for k, v in live.items() if isinstance(v, (int, float))})
+    return p
+
+
 def usd_per_hour(cfg: dict, gpu_name: str, gpus: int, cpu: float, mem_gib: float) -> float:
-    p = cfg["prices"]
+    p = prices(cfg)
     if os.environ.get("DRUMS_RL_PLATFORM") == "gpu-box":
         return float(p.get("box_usd_per_hour") or 0)
-    rate = next((float(v) for k, v in p.items() if isinstance(v, (int, float)) and k.isupper() and k in gpu_name.upper()), None)
+    # the longest GPU name that matches wins ("H100" must not price an "H100 NVL" a longer key names)
+    gpu_keys = sorted((k for k, v in p.items() if isinstance(v, (int, float)) and k.isupper() and k in gpu_name.upper()), key=len, reverse=True)
+    rate = float(p[gpu_keys[0]]) if gpu_keys else None
     if rate is None and gpus:
         raise ValueError(f"no price for GPU {gpu_name!r} in [prices]; add it (USD per GPU-hour)")
     hourly = gpus * (rate or 0) + cpu * float(p["cpu_core_hour"]) + mem_gib * float(p["memory_gib_hour"])
     return hourly * region_multiplier(cfg["gpus"].get("region") or "")
+
+
+def memory_used_gib() -> float | None:
+    """This container's memory in use (cgroup v2 memory.current, else v1 usage), or None when it cannot be read."""
+    for f in ("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes"):
+        try:
+            return int(Path(f).read_text().strip()) / 2**30
+        except (OSError, ValueError):
+            continue
+    return None
 
 
 def read_ledger(path: Path) -> dict:
@@ -250,7 +281,8 @@ def spent(path: Path, what: str | None = None) -> tuple[float, float]:
         if what and row["what"] != what:
             continue
         h = max(0.0, row["t"] - row["t0"]) / 3600
-        usd += h * row["usd_per_h"]
+        # an attempt that accrued its cost beat by beat (memory as billed) says so; older rows: hours x rate
+        usd += float(row["usd"]) if "usd" in row else h * row["usd_per_h"]
         hours += h
     return usd, hours
 
@@ -272,15 +304,36 @@ class Meter:
         self.cfg, self.what, self.limits, self.every_s = cfg, what, limits, every_s
         self.path = runs_dir() / "spend.jsonl"
         self.gpu, self.gpus = gpu_info()
-        self.row = {"attempt": f"{what}-{int(time.time())}-{os.getpid()}", "what": what, "gpu": self.gpu,
-                    "gpus": self.gpus, "t0": time.time(), "t": time.time(),
+        self.mem_request = float(mem_gib)
+        # Modal bills memory as the larger of the request and what the container uses: the meter does the same, beat by
+        # beat. Where usage cannot be read, the request times [prices] memory_margin (run 0da0cf55 used 2.6 x its 256 GiB).
+        self.mem_rate = float(prices(cfg).get("memory_gib_hour", 0)) * region_multiplier(cfg["gpus"].get("region") or "")
+        self.base_per_h = usd_per_hour(cfg, self.gpu, self.gpus, cpu, 0)
+        self.margin = float(cfg["prices"].get("memory_margin", 1.0) or 1.0)
+        now = time.time()
+        self.row = {"attempt": f"{what}-{int(now)}-{os.getpid()}-{uuid.uuid4().hex[:6]}", "what": what, "gpu": self.gpu,
+                    "gpus": self.gpus, "t0": now, "t": now, "usd": 0.0, "mem_gib": self.mem_request,
                     "usd_per_h": usd_per_hour(cfg, self.gpu, self.gpus, cpu, mem_gib)}
+        self._last = now
         self.reason: str | None = None
         self._stop = threading.Event()
         self.on_limit = None
 
+    def billed_mem_gib(self) -> float:
+        if os.environ.get("DRUMS_RL_PLATFORM") == "gpu-box":
+            return self.mem_request                  # a box costs box_usd_per_hour whatever it uses
+        used = memory_used_gib()
+        return max(self.mem_request, used) if used is not None else self.mem_request * self.margin
+
     def beat(self) -> None:
-        self.row["t"] = time.time()
+        now = time.time()
+        mem = self.billed_mem_gib()
+        rate = self.base_per_h + (0.0 if os.environ.get("DRUMS_RL_PLATFORM") == "gpu-box" else mem * self.mem_rate)
+        self.row["usd"] = round(float(self.row["usd"]) + max(0.0, now - self._last) / 3600 * rate, 6)
+        self.row["mem_gib"] = round(max(float(self.row["mem_gib"]), mem), 1)
+        self.row["usd_per_h"] = round(rate, 4)
+        self._last = now
+        self.row["t"] = now
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with open(self.path, "a") as f:
             f.write(json.dumps(self.row) + "\n")

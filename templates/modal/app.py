@@ -18,6 +18,8 @@ the same runner templates/gpu-box uses. Guide: docs/train-on-your-gpus.md.
 """
 from __future__ import annotations
 
+import io
+import json
 import os
 import subprocess
 import sys
@@ -171,6 +173,31 @@ def prepare() -> None:
             print(f"uploaded {src / 'tasks.jsonl'} -> {runs.name}:/tasks/{split}/tasks.jsonl")
 
 
+def modal_rates() -> dict | None:
+    """Modal's current rates for this workspace (`modal billing rates`), as [prices] keys: GPU names upper-case, USD per
+    GPU-hour, cpu_core_hour, memory_gib_hour. None when they cannot be read (the config's [prices] count then)."""
+    try:
+        r = dict(modal.Workspace.from_context().billing.rates().items())
+        out = {k[len("gpu_hour_cost_"):].upper(): float(v) for k, v in r.items() if k.startswith("gpu_hour_cost_")}
+        out["cpu_core_hour"] = float(r["cpu_hour_cost"])
+        out["memory_gib_hour"] = float(r["mem_gib_hour_cost"])
+        return out
+    except Exception as e:  # noqa: BLE001 - an older client, no permission, offline
+        print(f"could not read Modal's rates ({type(e).__name__}); the meter uses [prices] in the config", flush=True)
+        return None
+
+
+def save_modal_rates() -> None:
+    """Put Modal's current rates where the meter reads them (<runs>/rates.json), so the budget counts what Modal bills."""
+    rates = modal_rates()
+    if not rates:
+        return
+    body = json.dumps({"prices": rates, "read_at": time.time(), "source": "modal billing rates"}).encode()
+    with runs.batch_upload(force=True) as up:
+        up.put_file(io.BytesIO(body), "/rates.json")
+    print(f"rates from Modal: {', '.join(f'{k} {v}' for k, v in sorted(rates.items()) if k in ('H200', 'B200', 'H100', 'cpu_core_hour', 'memory_gib_hour'))}", flush=True)
+
+
 @app.local_entrypoint()
 def launch(what: str = "train", extra: str = "", deadline_min: float = -1) -> None:
     """Start scan, smoke or train and wait until a container has really started; cancel the call when none has after
@@ -179,6 +206,7 @@ def launch(what: str = "train", extra: str = "", deadline_min: float = -1) -> No
     fns = {"train": lambda: train.spawn(extra), "smoke": smoke.spawn, "scan": scan_remote.spawn}
     if what not in fns:
         raise SystemExit(f"--what is one of {sorted(fns)}")
+    save_modal_rates()
     deadline = float(G.get("start_deadline_min", 20)) if deadline_min < 0 else deadline_min
     started.pop(what, None)
     t0 = time.time()
