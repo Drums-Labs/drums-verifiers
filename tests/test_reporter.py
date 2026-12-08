@@ -1,0 +1,255 @@
+"""templates/common/drums_rl.py Reporter: a train run started from the Drums console opens a gateway trainer run with the
+console run's id, heartbeats step and mean reward, and closes it when the train command ends cleanly. Checked against a
+local HTTP server standing in for the gateway. Offline: no GPU, no Modal, no Drums host."""
+import importlib.util
+import json
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+TEMPLATES = ROOT / "templates"
+spec = importlib.util.spec_from_file_location("drums_rl_reporter", TEMPLATES / "common" / "drums_rl.py")
+R = importlib.util.module_from_spec(spec)
+sys.modules["drums_rl_reporter"] = R
+spec.loader.exec_module(R)
+
+RUN_ID = "0f6c3a52-8d1e-4b7a-9c2d-1e2f3a4b5c6d"
+TOKEN = "drums_sk_test_never_printed"
+
+
+class Gateway:
+    """Records every call; answers the open with a trainer run id, or with `fail` as the status of every call."""
+
+    def __init__(self, fail: int | None = None):
+        self.calls: list[dict] = []
+        self.fail = fail
+        gw = self
+
+        class H(BaseHTTPRequestHandler):
+            def _handle(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n) or b"{}")
+                gw.calls.append({"method": self.command, "path": self.path, "headers": dict(self.headers), "body": body})
+                if gw.fail:
+                    self.send_response(gw.fail)
+                    self.end_headers()
+                    return
+                if self.command == "POST" and self.path == "/v1/runs":
+                    code, out = 201, {"object": "trainer_run", "id": "trun_1", "status": "running"}
+                elif self.command == "PATCH":
+                    code, out = 202, {"id": "trun_1", "status": "running", "buffered": True}
+                else:
+                    code, out = 200, {"id": "trun_1", "status": body.get("status")}
+                data = json.dumps(out).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_POST = do_PATCH = _handle
+
+            def log_message(self, *a):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def gateway():
+    g = Gateway()
+    yield g
+    g.close()
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setenv("DRUMS_RL_RUNS", str(tmp_path / "runs"))
+    monkeypatch.setenv("DRUMS_RL_WEIGHTS", str(tmp_path / "weights"))
+    for k in ("DRUMS_URL", "DRUMS_TOKEN", "DRUMS_REPORT_URL", "DRUMS_REPORT_TOKEN", "DRUMS_TRAINING_RUN_ID"):
+        monkeypatch.delenv(k, raising=False)
+    return tmp_path
+
+
+def config(run_id: str = RUN_ID) -> dict:
+    c = R.load_config(TEMPLATES / "rl-config.toml")
+    c["drums"] = {**c["drums"], "training_run_id": run_id}
+    return c
+
+
+def checkpoint(run_dir: Path, step: int, complete: bool = True) -> None:
+    d = run_dir / "checkpoints" / f"step_{step}"
+    (d / "trainer").mkdir(parents=True)
+    if complete:
+        (d / "trainer" / ".metadata").write_text("")
+
+
+def records(path: Path, rewards: list) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps({"task": f"t{i}", "reward": r}) + "\n" for i, r in enumerate(rewards)))
+
+
+def test_off_without_a_training_run_id_or_a_url_or_a_token(env, gateway, monkeypatch):
+    run_dir = env / "runs" / "train"
+    monkeypatch.setenv("DRUMS_URL", gateway.url)
+    monkeypatch.setenv("DRUMS_TOKEN", TOKEN)
+    with R.Reporter(config(run_id=""), run_dir, run_dir / "rec.jsonl") as rep:
+        rep.close("completed", "done")
+    assert rep.id is None and gateway.calls == []
+    monkeypatch.delenv("DRUMS_TOKEN")
+    with R.Reporter(config(), run_dir, run_dir / "rec.jsonl") as rep:
+        rep.close("completed", "done")
+    assert rep.id is None and gateway.calls == []
+
+
+def test_progress_is_the_last_complete_checkpoint_and_the_mean_reward(env):
+    run_dir = env / "runs" / "train"
+    rep = R.Reporter(config(), run_dir, run_dir / "rec.jsonl")
+    assert rep.progress() == {"step": 0, "rollouts_total": 0}
+    checkpoint(run_dir, 2)
+    checkpoint(run_dir, 3)
+    checkpoint(run_dir, 4, complete=False)          # a step the trainer has not finished saving is not reported
+    records(run_dir / "rec.jsonl", [1.0, 0.0, None, 0.5])
+    assert rep.progress() == {"step": 3, "rollouts_total": 4, "steps": [{"step": 3, "reward_mean": 0.5}]}
+
+
+def test_open_heartbeat_close_against_the_gateway(env, gateway, monkeypatch):
+    monkeypatch.setenv("DRUMS_URL", gateway.url + "/")
+    monkeypatch.setenv("DRUMS_TOKEN", TOKEN)
+    run_dir = env / "runs" / "train"
+    checkpoint(run_dir, 1)
+    records(run_dir / "rec.jsonl", [1.0, 0.0])
+    with R.Reporter(config(), run_dir, run_dir / "rec.jsonl", every_s=0.05) as rep:
+        assert rep.id == "trun_1"
+        for _ in range(100):
+            if any(c["method"] == "PATCH" for c in gateway.calls):
+                break
+            threading.Event().wait(0.02)
+        rep.close("completed", "budget reached: 10.00 of 10.00 USD")
+    opened, *rest = gateway.calls
+    assert opened["method"] == "POST" and opened["path"] == "/v1/runs"
+    assert opened["headers"]["Authorization"] == f"Bearer {TOKEN}"
+    assert opened["headers"]["Idempotency-Key"] == f"drums-rl-{RUN_ID}"      # a retried container gets the same run back
+    b = opened["body"]
+    assert b["kind"] == "training" and b["training_run_id"] == RUN_ID and b["model"] == "Qwen/Qwen3.5-27B"
+    assert b["total_steps"] == 64 and b["desktops_provisioned"] == 128 and len(b["name"]) <= 120
+    beat = next(c for c in rest if c["method"] == "PATCH")
+    assert beat["path"] == "/v1/runs/trun_1" and beat["body"]["step"] == 1
+    assert beat["body"]["steps"] == [{"step": 1, "reward_mean": 0.5}]
+    closed = rest[-1]
+    assert closed["method"] == "POST" and closed["path"] == "/v1/runs/trun_1/close"
+    assert closed["body"]["status"] == "completed" and closed["body"]["reason"].startswith("budget reached")
+    assert closed["body"]["step"] == 1
+    n = len(gateway.calls)
+    threading.Event().wait(0.2)
+    assert len(gateway.calls) == n                   # no heartbeat after the close
+
+
+def test_report_url_and_token_override_the_desktop_ones(env, gateway, monkeypatch):
+    monkeypatch.setenv("DRUMS_URL", "http://127.0.0.1:9")          # e.g. a drumsd host reached directly
+    monkeypatch.setenv("DRUMS_TOKEN", "drumsd-token")
+    monkeypatch.setenv("DRUMS_REPORT_URL", gateway.url)
+    monkeypatch.setenv("DRUMS_REPORT_TOKEN", TOKEN)
+    run_dir = env / "runs" / "train"
+    with R.Reporter(config(), run_dir, run_dir / "rec.jsonl", every_s=3600) as rep:
+        rep.close("completed", "done")
+    assert [c["method"] for c in gateway.calls] == ["POST", "POST"]
+    assert all(c["headers"]["Authorization"] == f"Bearer {TOKEN}" for c in gateway.calls)
+
+
+@pytest.mark.parametrize("fail", [409, 500, None])
+def test_a_reporting_failure_never_stops_training_or_prints_the_token(env, monkeypatch, capsys, fail):
+    g = Gateway(fail=fail)
+    try:
+        monkeypatch.setenv("DRUMS_URL", g.url if fail else "http://127.0.0.1:9")   # None: nothing listens there
+        monkeypatch.setenv("DRUMS_TOKEN", TOKEN)
+        run_dir = env / "runs" / "train"
+        with R.Reporter(config(), run_dir, run_dir / "rec.jsonl", every_s=3600) as rep:
+            rep.close("completed", "done")
+        assert rep.id is None
+        out = capsys.readouterr().out
+        assert "report POST runs" in out and TOKEN not in out
+    finally:
+        g.close()
+
+
+def _train_env(env, monkeypatch, gateway):
+    monkeypatch.setenv("DRUMS_URL", gateway.url)
+    monkeypatch.setenv("DRUMS_TOKEN", TOKEN)
+    split = env / "runs" / "tasks" / "train"
+    split.mkdir(parents=True)
+    (split / "tasks.jsonl").write_text(json.dumps({"id": "t1", "instruction": "x", "config": [], "evaluator": {}}) + "\n")
+    monkeypatch.setattr(R, "check_harness", lambda text: None)
+
+
+def test_cmd_train_closes_with_the_budget_reason(env, gateway, monkeypatch):
+    _train_env(env, monkeypatch, gateway)
+    c = config()
+
+    def fake_train(cfg, a, run_dir, p):
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "STOPPED").write_text(json.dumps({"reason": "time budget reached: 2.00 of 2.00 h of train"}) + "\n")
+        return 0
+    monkeypatch.setattr(R, "_train", fake_train)
+    assert R.cmd_train(c, SimpleNamespace(extra=[])) == 0
+    closed = gateway.calls[-1]
+    assert closed["path"] == "/v1/runs/trun_1/close" and closed["body"]["reason"].startswith("time budget reached")
+
+
+def test_cmd_train_leaves_the_run_open_on_a_crash_so_the_retry_continues_it(env, gateway, monkeypatch):
+    _train_env(env, monkeypatch, gateway)
+
+    def crash(cfg, a, run_dir, p):
+        raise SystemExit("rl exited 1")
+    monkeypatch.setattr(R, "_train", crash)
+    with pytest.raises(SystemExit):
+        R.cmd_train(config(), SimpleNamespace(extra=[]))
+    assert [c["path"] for c in gateway.calls] == ["/v1/runs"]
+
+
+def test_the_report_variables_reach_modal_download_and_docker():
+    app = (TEMPLATES / "modal" / "app.py").read_text()
+    dl = app[:app.index("def download")].rsplit("@app.function", 1)[1]      # the decorator of download
+    assert "secrets=[drums_secret]" in dl                     # HF_TOKEN in the secret reaches a gated download
+    run_sh = (TEMPLATES / "gpu-box" / "run.sh").read_text()
+    assert "-e DRUMS_REPORT_URL" in run_sh and "-e DRUMS_REPORT_TOKEN" in run_sh
+
+
+def _load_app(monkeypatch, config_path: Path):
+    """templates/modal/app.py with a stand-in `modal` module: returns the stand-in, which recorded every decorator."""
+    from unittest import mock
+    fake = mock.MagicMock()
+    fake.is_local.return_value = True
+    monkeypatch.setitem(sys.modules, "modal", fake)
+    monkeypatch.setenv("DRUMS_RL_CONFIG", str(config_path))
+    monkeypatch.setenv("DRUMS_RL_ALLOW_UNPINNED", "1")          # the example config's image pin is a placeholder
+    s = importlib.util.spec_from_file_location("drums_modal_app", TEMPLATES / "modal" / "app.py")
+    m = importlib.util.module_from_spec(s)
+    s.loader.exec_module(m)
+    return fake, m
+
+
+@pytest.mark.parametrize("hours, timeout", [(8, int(8.5 * 3600)), (2.5, 3 * 3600), (0, 24 * 3600), (30, 24 * 3600)])
+def test_modal_stops_a_train_attempt_shortly_after_the_hours_budget(tmp_path, monkeypatch, hours, timeout):
+    text = (TEMPLATES / "rl-config.toml").read_text()
+    assert "\nhours = 8\n" in text
+    cfg = tmp_path / "rl-config.toml"
+    cfg.write_text(text.replace("\nhours = 8\n", f"\nhours = {hours}\n"))
+    fake, m = _load_app(monkeypatch, cfg)
+    assert m.train_timeout_s(m.CFG) == timeout
+    decorators = [c.kwargs for c in fake.App.return_value.function.call_args_list]
+    train = next(k for k in decorators if isinstance(k.get("retries"), type(fake.Retries.return_value)) and k.get("gpu") == m.G["modal"])
+    assert train["timeout"] == timeout
+    download = decorators[0]
+    assert download["secrets"] == [fake.Secret.from_name.return_value]   # HF_TOKEN in the secret reaches the download
