@@ -33,12 +33,43 @@ def no_sdk_admission_retry():
     return policy(max_wait_s=0) if policy is not None else None
 
 
+def run_headers(environ=None) -> dict:
+    """The headers that tie a desktop to the trainer run it is made for: `X-Drums-Run-Id` (the gateway gives the desktop
+    that run's label) and `X-Drums-Run-Label`. drums_rl.py sets DRUMS_RUN_ID / DRUMS_RUN_LABEL once it has opened the
+    run; prime-rl's env workers inherit them. Empty outside a reported run."""
+    e = os.environ if environ is None else environ
+    h = {}
+    if e.get("DRUMS_RUN_ID"):
+        h["X-Drums-Run-Id"] = e["DRUMS_RUN_ID"].strip()[:64]
+    if e.get("DRUMS_RUN_LABEL"):
+        h["X-Drums-Run-Label"] = e["DRUMS_RUN_LABEL"].strip()[:120]
+    return h
+
+
+def tag_creates(c, headers: dict):
+    """Add `headers` to every desktop create (POST /v1/slots) the client makes; headers the call names win. Works with
+    drums-sdk 0.3.0 (no run support) and 0.4.0 (whose own open run, if any, passes its headers explicitly)."""
+    if not headers:
+        return c
+    call = c.call
+
+    def tagged(method, path, body=None, *args, headers=None, **kw):
+        if str(method).upper() == "POST" and path.split("?")[0].rstrip("/") == "/v1/slots":
+            headers = {**tagged.run_headers, **(headers or {})}
+        return call(method, path, body, *args, headers=headers, **kw)
+
+    tagged.run_headers = dict(headers)
+    c.call = tagged
+    return c
+
+
 @functools.lru_cache(maxsize=8)
 def client(url: str | None = None, token_file: str | None = None):
     import drums
     u, tok = resolve(url, token_file)
     retry = no_sdk_admission_retry()
-    return drums.connect(u, tok, retry=retry) if retry is not None else drums.connect(u, tok)
+    c = drums.connect(u, tok, retry=retry) if retry is not None else drums.connect(u, tok)
+    return tag_creates(c, run_headers())
 
 
 def env(env_id: str, url: str | None = None, token_file: str | None = None):
