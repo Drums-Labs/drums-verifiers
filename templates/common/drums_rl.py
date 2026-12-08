@@ -385,8 +385,9 @@ def sh(cmd: list[str], check: bool = True, cwd: Path | None = None, offline: boo
     return rc
 
 
-def run_stoppable(cmd: list[str], meter: Meter) -> int:
-    """Run cmd in its own process group; the meter's limit sends SIGTERM to the group, then SIGKILL after 120 s."""
+def run_stoppable(cmd: list[str], meter: Meter, watch=None) -> int:
+    """Run cmd in its own process group; the meter's limit, or a stop signal the watch (StopWatch) sees, sends SIGTERM
+    to the group, then SIGKILL after 120 s."""
     print("$ " + " ".join(cmd), flush=True)
     proc = subprocess.Popen(cmd, cwd=PRIME_RL, env=child_env(), start_new_session=True)
 
@@ -399,6 +400,8 @@ def run_stoppable(cmd: list[str], meter: Meter) -> int:
         except ProcessLookupError:
             pass
     meter.on_limit = stop
+    if watch is not None:
+        watch.on_stop = stop
     return proc.wait()
 
 
@@ -668,6 +671,7 @@ class Reporter:
         self.console_token = os.environ.get("DRUMS_CONSOLE_TOKEN") or self.token
         self.cfg, self.run_dir, self.record, self.every_s = cfg, run_dir, record, every_s
         self.id: str | None = None
+        self.ended: str | None = None           # set when the gateway says the run has ended (StopWatch reads it)
         self._step_base: dict[int, int] = {}
         self.steps_sent: set[int] = set()       # trainer steps the gateway has (each is sent once: a re-send resets its time)
         self.checkpoints_sent: set[int] = set()
@@ -685,6 +689,12 @@ class Reporter:
         code, out = http_json(method, self.url + path, self.token, body, key)
         if 200 <= code < 300:
             return out or {}
+        if code in (402, 403, 409) and method == "PATCH" and isinstance(out, dict):
+            # the gateway refuses a heartbeat of a run that has ended (409 invalid_state, details.status) or over a cap
+            st = (out.get("details") or {}).get("status") if isinstance(out.get("details"), dict) else None
+            if st or out.get("code") in STOP_CODES:
+                self.ended = f"the gateway answered the heartbeat with {code} {out.get('code') or ''}".rstrip() + \
+                    (f": the trainer run is {st}" if st else "")
         # never stop training for a report; never print the token
         print(f"[drums_rl] report {method} {path.split('/')[2] if path.count('/') > 1 else path}: {'unreachable' if code == 0 else code}", flush=True)
         return None
@@ -889,24 +899,254 @@ class Reporter:
         return False
 
 
+# --- stop signals from Drums (run bef5b925, 2026-12-08) -----------------------------------------------------------------
+#
+# The console run reached its USD cap at 15:46:52Z; Drums cancelled it and refused every new desktop with 403
+# budget_exceeded. Nothing here read either signal: prime-rl kept sampling episodes that failed at the create, logged
+# as WARNING, and 8 x H200 stayed busy for 1 h 48 min until the ledger's own budget stopped them (about $86 for nothing).
+# Now the train command watches for them and ends the run cleanly (StopWatch).
+
+# Refusals that waiting does not lift (the same set as drums_verifiers.taskset.STOP_CODES)
+STOP_CODES = frozenset({"budget_exceeded", "workspace_budget_exceeded", "credits_required",
+                        "run_cancelled", "run_stopped", "run_ended"})
+# A console training run in one of these has ended: the trainer must not go on
+CONSOLE_ENDED = frozenset({"cancelled", "failed", "completed", "lost", "stopped"})
+STOP_FILE = "drums-stop.json"
+HTTP_4XX = re.compile(r"server HTTP (4\d\d)\b")
+
+
+def log_error(msg: str) -> None:
+    """An ERROR line on stderr (Modal shows stderr as an error); never carries a token."""
+    print(f"ERROR [drums_rl] {msg}", file=sys.stderr, flush=True)
+
+
+def create_refusal(row: dict) -> tuple[int, str | None] | None:
+    """(HTTP status, code) of a record row whose episode failed because its desktop create or fork was refused with
+    a 4xx (408 and 429 excepted), else None. Rows from drums-verifiers with the breaker carry `refused`; older ones only
+    the error text ("DrumsError: server HTTP 403: ...")."""
+    if row.get("episode_failed") not in ("create", "fork"):
+        return None
+    ref = row.get("refused")
+    if isinstance(ref, dict) and isinstance(ref.get("status"), int):
+        return ref["status"], ref.get("code") if isinstance(ref.get("code"), str) else None
+    m = HTTP_4XX.search(str(row.get("error") or ""))
+    if m and int(m.group(1)) not in (408, 429):
+        return int(m.group(1)), None
+    return None
+
+
+def checkpoint_in_progress(run_dir: Path) -> Path | None:
+    """The newest step dir under checkpoints/ when it is not complete yet: the trainer is writing it."""
+    ckpt = run_dir / "checkpoints"
+    steps = sorted((step_number(p), p) for p in ckpt.glob("step_*") if step_number(p) is not None) if ckpt.is_dir() else []
+    return steps[-1][1] if steps and not complete(steps[-1][1]) else None
+
+
+class StopWatch:
+    """Watches, while prime-rl runs, for the signals that end a run from outside, and stops it at the first one:
+
+    - the stop file the env workers write ($DRUMS_STOP_FILE: a create refused with a stop code, or their own breaker);
+    - the record: a desktop create refused with a stop code (budget_exceeded, workspace_budget_exceeded,
+      credits_required, run_cancelled, run_stopped), or [drums] refused_creates_max (default 8) creates in a row
+      refused with any 4xx (the circuit breaker; works with drums-verifiers images older than the stop file too);
+    - the console run (GET .../training-runs/<id>/status, else .../training-runs/<id>) no longer running: cancelled
+      at its cap or by someone, failed, completed;
+    - the gateway refusing the heartbeat because the trainer run has ended.
+
+    Stopping: if a checkpoint is being written it waits for it (up to [run] stop_grace_s, default 180 s), then calls
+    on_stop (SIGTERM to prime-rl's process group). The train command then reports the reason and returns normally,
+    so Modal does not retry and the GPUs are released."""
+
+    def __init__(self, cfg: dict, run_dir: Path, record: Path, rep: "Reporter | None" = None, every_s: float = 5.0,
+                 console_every_s: float = 30.0):
+        d = cfg["drums"]
+        self.limit = max(1, int(d.get("refused_creates_max", 8)))
+        self.grace_s = float(cfg["run"].get("stop_grace_s", 180))
+        self.run_dir, self.record, self.rep = run_dir, record, rep
+        self.stop_file = run_dir / STOP_FILE
+        self.every_s, self.console_every_s = every_s, console_every_s
+        self.run_id = d.get("training_run_id") or os.environ.get("DRUMS_TRAINING_RUN_ID") or ""
+        self.console = (os.environ.get("DRUMS_CONSOLE_API") or d.get("console_api") or "").rstrip("/")
+        self.console_token = os.environ.get("DRUMS_CONSOLE_TOKEN") or os.environ.get("DRUMS_REPORT_TOKEN") or \
+            os.environ.get("DRUMS_TOKEN") or ""
+        self._console_on = bool(self.run_id and self.console and self.console_token)
+        self._console_path = "/status"
+        self._console_at = 0.0
+        self._offset = 0
+        self._partial = b""
+        self.refused = 0
+        self.reason: str | None = None
+        self.status = "cancelled"               # how the trainer run is closed: cancelled, or failed for the breaker
+        self.on_stop = None
+        self._stop = threading.Event()
+        self._fired = threading.Event()
+
+    # -- the signals --
+
+    def console_status(self) -> tuple[str, str] | None:
+        """(status, reason) of the console run, or None when it cannot be read. The /status read needs training:write
+        (the trainer key has it); an older console without it is read through the run itself (projects:read). A key
+        that may read neither turns the poll off, said once."""
+        if not self._console_on:
+            return None
+        base = f"{self.console}/training-runs/{self.run_id}"
+        code, out = http_json("GET", base + self._console_path, self.console_token, None, timeout=15)
+        if code in (404, 405) and self._console_path:
+            self._console_path = ""
+            code, out = http_json("GET", base, self.console_token, None, timeout=15)
+        if code in (401, 403, 404):
+            self._console_on = False
+            print(f"[drums_rl] the console run's status cannot be read ({code}); watching the desktops and the gateway only", flush=True)
+            return None
+        if not (200 <= code < 300) or not isinstance(out, dict) or not isinstance(out.get("status"), str):
+            return None
+        return out["status"], str(out.get("status_reason") or "")
+
+    def _from_console(self, force: bool = False) -> str | None:
+        now = time.monotonic()
+        if not force and now - self._console_at < self.console_every_s:
+            return None
+        self._console_at = now
+        st = self.console_status()
+        if st and st[0] in CONSOLE_ENDED:
+            return f"the Drums console run is {st[0]}" + (f": {st[1][:400]}" if st[1] else "")
+        return None
+
+    def _from_file(self) -> str | None:
+        if not self.stop_file.exists():
+            return None
+        try:
+            row = json.loads(self.stop_file.read_text())
+        except (OSError, ValueError):
+            return "the env workers wrote a stop signal"
+        if not row.get("stop_code"):
+            self.status = "failed"
+        return str(row.get("reason") or "the env workers wrote a stop signal")
+
+    def _new_rows(self) -> list[dict]:
+        try:
+            with open(self.record, "rb") as f:
+                f.seek(self._offset)
+                data = f.read()
+        except OSError:
+            return []
+        self._offset += len(data)
+        lines = (self._partial + data).split(b"\n")
+        self._partial = lines.pop()
+        out = []
+        for line in lines:
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue
+        return out
+
+    def _from_record(self) -> str | None:
+        for row in self._new_rows():
+            ref = create_refusal(row)
+            if ref is None:
+                if row.get("episode_failed") is None or row.get("env"):
+                    self.refused = 0            # a desktop was made: the streak is over
+                continue
+            status, code = ref
+            self.refused += 1
+            what = f"HTTP {status}{' ' + code if code else ''}"
+            if code in STOP_CODES or status == 402:
+                return f"Drums refused a desktop for this run ({what}): {str(row.get('error') or '')[:300]}"
+            if self.refused >= self.limit:
+                self.status = "failed"
+                return (f"{self.refused} desktop creates in a row were refused (last: {what}: "
+                        f"{str(row.get('error') or '')[:300]}); stopping instead of retrying")
+        return None
+
+    def check(self) -> str | None:
+        return self._from_file() or self._from_record() or (self.rep.ended if self.rep else None) or self._from_console()
+
+    def preflight(self) -> str | None:
+        """Before an attempt starts (a Modal retry, a resume): a console run that has ended."""
+        return self._from_console(force=True)
+
+    # -- the loop --
+
+    def _fire(self, reason: str) -> None:
+        self.reason = reason
+        log_error(f"stopping the run: {reason}")
+        busy = checkpoint_in_progress(self.run_dir)
+        if busy is not None and self.grace_s > 0:
+            print(f"[drums_rl] waiting up to {self.grace_s:.0f} s for {busy.name} to finish saving", flush=True)
+            t0 = time.monotonic()
+            while not complete(busy) and time.monotonic() - t0 < self.grace_s and not self._stop.is_set():
+                time.sleep(min(2.0, self.every_s))
+            print(f"[drums_rl] {busy.name} {'saved' if complete(busy) else 'not complete; it is moved aside on a resume'}", flush=True)
+        self._fired.set()
+        if self.on_stop:
+            self.on_stop()
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self.every_s):
+            try:
+                reason = self.check()
+            except Exception as e:  # noqa: BLE001 - the watch must never take the run down
+                print(f"[drums_rl] stop watch: {type(e).__name__}: {e}"[:300], flush=True)
+                continue
+            if reason:
+                self._fire(reason)
+                return
+
+    def __enter__(self):
+        """Arms the watch: a stop file of an earlier attempt is removed, old record rows are skipped, and the env
+        workers (child processes started after this) learn the stop file from DRUMS_STOP_FILE."""
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.stop_file.unlink(missing_ok=True)
+        try:
+            self._offset = self.record.stat().st_size
+        except OSError:
+            self._offset = 0
+        os.environ["DRUMS_STOP_FILE"] = str(self.stop_file)
+        threading.Thread(target=self._loop, daemon=True).start()
+        return self
+
+    def __exit__(self, *exc):
+        self._stop.set()
+        if os.environ.get("DRUMS_STOP_FILE") == str(self.stop_file):
+            os.environ.pop("DRUMS_STOP_FILE", None)
+        return False
+
+
 def cmd_train(cfg: dict, a) -> int:
     run_dir = runs_dir() / cfg["run"]["name"]
     ids, tdir = tasks("train")
     p = write_toml(render_train(cfg, ids, tdir), runs_dir() / "configs" / "train.toml")
     check_harness(p.read_text())
     with Reporter(cfg, run_dir, run_dir / "drums-record.jsonl") as rep:
-        rc = _train(cfg, a, run_dir, p)
+        rc = _train(cfg, a, run_dir, p, rep)
         stopped = run_dir / "STOPPED"
-        rep.close("completed", json.loads(stopped.read_text())["reason"] if stopped.exists() else "the train command finished")
+        info = json.loads(stopped.read_text()) if stopped.exists() else {}
+        rep.close(info.get("status") or "completed", info.get("reason") or "the train command finished")
     return rc
 
 
-def _train(cfg: dict, a, run_dir: Path, p: Path) -> int:
+def write_stopped(run_dir: Path, reason: str, status: str | None = None) -> None:
+    last = latest_complete(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "STOPPED").write_text(json.dumps({"reason": reason, "last": str(last), "t": time.time(),
+                                                 **({"status": status} if status else {})}) + "\n")
+
+
+def _train(cfg: dict, a, run_dir: Path, p: Path, rep: Reporter | None = None) -> int:
     probe = Meter(cfg, "train", *gpu_kind(cfg))
     reason = probe.over()
     if reason:
         print(f"[drums_rl] {reason}: not starting (raise [budget] to continue)", flush=True)
         return 0
+    watch = StopWatch(cfg, run_dir, run_dir / "drums-record.jsonl", rep, every_s=float(cfg["run"].get("stop_watch_s", 5)),
+                      console_every_s=float(cfg["run"].get("console_poll_s", 30)))
+    ended = watch.preflight() or (rep.ended if rep else None)
+    if ended:
+        log_error(f"not starting: {ended}")
+        write_stopped(run_dir, ended, "cancelled")
+        return 0
+    (run_dir / "STOPPED").unlink(missing_ok=True)     # a stop of an earlier attempt is not this attempt's reason
     args = []
     if run_dir.is_dir() and any(run_dir.iterdir()):
         moved = move_partial_steps(run_dir)
@@ -915,12 +1155,17 @@ def _train(cfg: dict, a, run_dir: Path, p: Path) -> int:
         last = latest_complete(run_dir)
         print(f"[drums_rl] resuming {run_dir} from {last.name if last else 'scratch (no complete checkpoint)'}", flush=True)
         args.append("--resume")
-    with Meter(cfg, "train", *gpu_kind(cfg), limits=True) as m:
-        rc = run_stoppable(UV_RUN + ["rl", "@", str(p), *args, *a.extra], m)
+    with Meter(cfg, "train", *gpu_kind(cfg), limits=True) as m, watch:
+        rc = run_stoppable(UV_RUN + ["rl", "@", str(p), *args, *a.extra], m, watch)
+    if watch.reason:
+        last = latest_complete(run_dir)
+        log_error(f"stopped: {watch.reason}. Last complete checkpoint: {last}. The GPUs are released; this is not retried.")
+        write_stopped(run_dir, watch.reason, watch.status)
+        return 0                              # the run has ended outside: retrying would only burn GPU time
     if m.reason:
         last = latest_complete(run_dir)
         print(f"[drums_rl] stopped: {m.reason}. Last complete checkpoint: {last}", flush=True)
-        (run_dir / "STOPPED").write_text(json.dumps({"reason": m.reason, "last": str(last), "t": time.time()}) + "\n")
+        write_stopped(run_dir, m.reason)
         return 0                              # a budget stop is the end of the run, not a failure to retry
     if rc != 0:
         raise SystemExit(f"rl exited {rc}; logs under {run_dir}/logs (a retry resumes from the last complete checkpoint)")

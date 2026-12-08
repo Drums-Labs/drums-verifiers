@@ -25,12 +25,21 @@ Every scored trace is also appended to a JSONL record (`record_path`): env ids, 
 reward handed out, drop reason, timings. With `transcript = true` (the default) the row also carries the episode's action
 list (`transcript`: tool, arguments cut to 200 characters, status, latency) and per-turn token counts (`turn_tokens`: prompt,
 cached and completion tokens of each model call, when the client reports usage); the action list is in
-`trace.info["drums"]["transcript"]` too."""
+`trace.info["drums"]["transcript"]` too.
+
+Stop signals: a desktop create or fork refused for good (403 `budget_exceeded` or `workspace_budget_exceeded`, 402
+`credits_required`, a run that was cancelled or stopped), or `refused_creates_max` creates in a row refused with any
+other 4xx, stops this process from asking for desktops: the refusal is logged at ERROR, written to $DRUMS_STOP_FILE
+(drums_rl.py's train command watches it and ends the run), and every later episode fails at once without calling the
+gateway. Waiting does not lift such a limit, so retrying only keeps the GPUs busy for nothing (run bef5b925,
+2026-12-08: 1 h 48 min of 8 x H200 after the run's cap was reached)."""
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
+import sys
 import time
 import uuid
 from collections.abc import Iterator
@@ -240,6 +249,9 @@ class DrumsEnvConfig(vf.EnvConfig):
     answer, so no desktop was started) is asked again, with the same backoff and at least the reply's Retry-After, for
     up to this many seconds. A 503 that may have started a desktop (`started: "unknown"`) is never retried here.
     Every wait is recorded in `admission_waits` with reason `unavailable`."""
+    refused_creates_max: int = Field(8, ge=1)
+    """Circuit breaker: after this many desktop creates or forks in a row refused with a 4xx (429 and 408 excepted),
+    this process stops asking for desktops (see Stop signals above). A stop code stops it at the first refusal."""
 
 
 def turn_tokens(trace) -> list[dict]:
@@ -279,6 +291,85 @@ def nothing_started(e) -> bool:
     """A 503 whose body says no desktop was started (`details.started` is false): the gateway's answer when its
     control-plane database did not answer a create. Anything else (no reply, a desktop that may exist) is not safe."""
     return getattr(e, "status", None) == 503 and _details(e).get("started") is False
+
+
+# Refusals that waiting does not lift: the run's or the workspace's spend cap, no credits, a run that has ended.
+STOP_CODES = frozenset({"budget_exceeded", "workspace_budget_exceeded", "credits_required",
+                        "run_cancelled", "run_stopped", "run_ended"})
+log = logging.getLogger("drums_verifiers")
+
+
+class TrainingStopped(RuntimeError):
+    """Raised instead of a desktop create once this process has a stop signal; no request is made."""
+
+
+def refusal(e) -> dict | None:
+    """{"status", "code"} of a create or fork the server refused with a 4xx (408 and 429 are not refusals: 429 is
+    admission, retried by _admitted), or None."""
+    st = getattr(e, "status", None)
+    if not isinstance(st, int) or not 400 <= st < 500 or st in (408, 429):
+        return None
+    body = getattr(e, "body", None)
+    code = body.get("code") if isinstance(body, dict) else None
+    return {"status": st, "code": code if isinstance(code, str) else None}
+
+
+def is_stop(ref: dict | None) -> bool:
+    return bool(ref) and (ref.get("code") in STOP_CODES or ref.get("status") == 402)
+
+
+class Breaker:
+    """Per process: the consecutive refused creates, and the stop reason once there is one. The reason also goes to
+    $DRUMS_STOP_FILE (JSON), so the runner and the other env worker processes see it."""
+
+    def __init__(self):
+        self.refused = 0
+        self.reason: str | None = None
+
+    def stopped(self) -> str | None:
+        if self.reason:
+            return self.reason
+        path = os.environ.get("DRUMS_STOP_FILE")
+        if path and os.path.exists(path):
+            try:
+                with open(path) as f:
+                    self.reason = str(json.load(f).get("reason") or "a stop signal")
+            except (OSError, ValueError):
+                self.reason = "a stop signal"
+            return self.reason
+        return None
+
+    def admitted(self) -> None:
+        self.refused = 0
+
+    def refuse(self, ref: dict, message: str, limit: int) -> str | None:
+        """Count one refused create; returns the stop reason when this refusal stops the process."""
+        self.refused += 1
+        what = f"HTTP {ref['status']}{' ' + ref['code'] if ref.get('code') else ''}"
+        if is_stop(ref):
+            reason = f"Drums refused a desktop for this run ({what}): {message[:300]}"
+        elif self.refused >= limit:
+            reason = f"{self.refused} desktop creates in a row were refused (last: {what}: {message[:300]})"
+        else:
+            return None
+        if not self.reason:
+            self.reason = reason
+            log.error("drums_verifiers: stopping, no more desktops will be asked for: %s", reason)
+            print(f"ERROR drums_verifiers: stopping, no more desktops will be asked for: {reason}", file=sys.stderr, flush=True)
+            path = os.environ.get("DRUMS_STOP_FILE")
+            if path:
+                try:
+                    tmp = f"{path}.{os.getpid()}.tmp"
+                    with open(tmp, "w") as f:
+                        json.dump({"reason": reason, "status": ref["status"], "code": ref.get("code"),
+                                   "stop_code": is_stop(ref), "t": time.time(), "pid": os.getpid()}, f)
+                    os.replace(tmp, path)
+                except OSError as err:
+                    log.error("drums_verifiers: could not write the stop file %s: %s", path, err)
+        return self.reason
+
+
+BREAKER = Breaker()
 
 
 def upstream_of(e) -> str | None:
@@ -408,9 +499,13 @@ class DrumsEnv(vf.Env[DrumsEnvConfig]):
         stage = "create"
         try:
             t0 = time.monotonic()
+            why = BREAKER.stopped()
+            if why:
+                raise TrainingStopped(f"not asking for a desktop: {why}")
             if task_hashes(osw):
                 await asyncio.to_thread(self._ensure_verifiers, c, osw)
             parent = await self._admitted(c.create, task.data.drums_image, osw, waits=waits)
+            BREAKER.admitted()
             made.append(parent)
             await asyncio.to_thread(parent.wait_valid)
             ready_s = time.monotonic() - t0
@@ -461,6 +556,9 @@ class DrumsEnv(vf.Env[DrumsEnvConfig]):
             fid = getattr(e, "env_id", None)
             if fid and fid not in {x.id for x in made}:
                 failed_ids.append(fid)
+            ref = refusal(e) if stage in ("create", "fork") else None
+            if ref:
+                BREAKER.refuse(ref, str(getattr(e, "message", None) or e), self.config.refused_creates_max)
             # an episode that ends before any trace was scored (no desktop, refused fork, ...) still gets one record row,
             # so it is counted as failed instead of silently missing; prime-rl records it as an errored episode
             if not getattr(self, "_rows", {}).get(episode_id):
@@ -468,7 +566,8 @@ class DrumsEnv(vf.Env[DrumsEnvConfig]):
                               "env": made[0].id if made else getattr(e, "env_id", None), "episode_failed": stage,
                               "env_create_failed": stage == "create", "error": f"{type(e).__name__}: {e}"[:500],
                               "reward": None, "ok": False, "errors": [f"{type(e).__name__}: {str(e)[:300]}"],
-                              "admission_waits": waits, "mode": "fork" if self.config.fork_n else "single"})
+                              "admission_waits": waits, "mode": "fork" if self.config.fork_n else "single",
+                              **({"refused": ref} if ref else {})})
             raise
         finally:
             states = {str(k.from_state) for k in made[1:]}

@@ -139,7 +139,8 @@ On a box, `[prices] box_usd_per_hour` is what the machine costs you. Set it to 0
 | `[gpus] region` | `""` | a pin multiplies the whole container price: `us` 1.15x, `us-east` 1.75x |
 | `[tasks] desktops` | 128 | episodes in flight at most; the recipe's in-flight floor is 3/4 of it |
 | `[run] ckpt_interval` | 1 | one full checkpoint per step; see [Checkpoints](#checkpoints-cost-time-and-disk) |
-| `[budget] usd`, `hours` | 500, 8 | the train function stops at either |
+| `[budget] usd`, `hours` | 500, 8 | the GPU limit: the train function stops at either |
+| `[drums] refused_creates_max` | 8 | desktop creates refused in a row (any 4xx) before the run stops |
 | `[image] prime_rl_commit` | `167d4c3` | prime-rl is not on PyPI; changing it means recomputing three versions in the Dockerfile |
 
 ## The prime-rl recipe (validated on D1 settings; throughput settings to be validated on D2)
@@ -271,7 +272,7 @@ The meter counts what Modal bills:
   container's use every minute and charges the same. Where it cannot read it, it charges the request times
   `[prices] memory_margin` (3 by default). Run 0da0cf55 asked for 256 GiB on 8 x H200 and was billed for about 650.
 
-The train function checks the The train function checks the
+The train function checks the
 ledger every minute. When the **total** across scan, smoke, train and evaluations reaches `[budget] usd`, or the train
 attempts' own wall clock reaches `[budget] hours`, it stops prime-rl (SIGTERM, then SIGKILL after 120 s) and writes
 `<run>/STOPPED`. It then exits normally, so Modal does not retry it. The last complete checkpoint is the result:
@@ -282,6 +283,41 @@ The ledger is an estimate from list prices. Your Modal invoice (or your provider
 
 On Modal, each train attempt also has Modal's own timeout: `[budget] hours` plus 30 minutes (at most 24 h). That
 stops an attempt whose runner hangs and never reads the ledger again. Modal retries a failed attempt at most twice.
+
+### Two limits, two meters
+
+A console run has two USD limits, and each is enforced by a different party:
+
+- **Drums desktops limit (USD), enforced by Drums.** This is the metered time of the run's Drums desktops. At the limit,
+  Drums cancels the console run and refuses the run's new desktops with 403 `budget_exceeded`.
+- **GPU limit (USD), enforced by your trainer on your compute.** This is `[budget] usd`, counted by the ledger above.
+  Drums never sees your GPUs.
+
+### Stop signals from Drums
+
+The train command also stops when the run is ended from outside. It watches for these signals while prime-rl runs:
+
+- **A refused desktop.** A desktop create or fork is refused with `budget_exceeded`, `workspace_budget_exceeded`,
+  `credits_required` (402), or a `run_cancelled`/`run_stopped` code. Waiting does not lift these limits, so the first
+  refusal stops the run.
+- **Repeated refusals (circuit breaker).** `[drums] refused_creates_max` (8 by default) desktop creates in a row are
+  refused with any other 4xx, such as a key without `computers:write`.
+- **The console run has ended.** The console run (`GET <console_api>/training-runs/<id>/status`, every
+  `[run] console_poll_s`) is cancelled, failed or completed, for example cancelled at its Drums desktops limit.
+- **The gateway refuses the heartbeat** because the trainer run has ended.
+
+What happens at a stop signal:
+
+1. The env workers stop asking for desktops: later episodes fail at once without a request.
+2. The train command waits for a checkpoint being written (up to `[run] stop_grace_s`, 180 s).
+3. It stops prime-rl and logs the reason at ERROR.
+4. It closes the trainer run with the reason: `cancelled`, or `failed` for the circuit breaker.
+5. It writes `<run>/STOPPED` and exits normally, so Modal does not retry it and the GPUs are released.
+
+A Modal retry, or a later launch, of a run whose console run has ended does not start.
+
+Run bef5b925 (2026-12-08) is why this exists. Its console run reached its cap at 15:46:52Z. Afterwards the trainer
+retried refused episodes on 8 x H200 for 1 h 48 min, until the GPU ledger stopped it (about $86 spent for nothing).
 
 ## Reporting to the Drums console
 

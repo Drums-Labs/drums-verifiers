@@ -272,7 +272,7 @@ def test_train_resumes_past_a_partial_step_and_a_budget_stop_is_not_a_failure(en
     monkeypatch.setattr(R, "gpu_info", lambda: ("NVIDIA H200", 8))
     monkeypatch.setattr(R, "check_harness", lambda text: None)
 
-    def fake_run(cmd, meter):
+    def fake_run(cmd, meter, watch=None):
         calls.append(cmd)
         meter.reason = "budget reached: 501.00 of 500.00 USD"       # as the meter thread sets it
         return -15
