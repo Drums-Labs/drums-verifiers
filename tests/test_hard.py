@@ -22,7 +22,7 @@ from drums_tasks.core import canonical  # noqa: E402
 HARD = ["hard_reconcile", "hard_contacts_merge", "hard_report_assemble", "hard_inventory_valuation", "hard_log_triage"]
 
 
-def cases(fam, seed=20261208, count=24, start=0):
+def cases(fam, seed=20261208, count=25, start=0):
     tasks, sols = build.generate(seed, only={fam}, count=count, start=start)
     return list(zip(tasks, sols))
 
@@ -33,7 +33,7 @@ def test_variants_differ_and_levels_rotate(fam):
     assert len({t["instruction"] for t, _ in cs}) == len(cs)
     assert len({canonical(s["params"]) for _, s in cs}) == len(cs)
     assert len({canonical(sorted(split.seeded_files(t).items())) for t, _ in cs}) == len(cs)
-    assert [s["params"]["level"] for _, s in cs] == [1 + i % 4 for i in range(len(cs))]
+    assert [s["params"]["level"] for _, s in cs] == [1 + i % 5 for i in range(len(cs))]
     for t, s in cs:
         assert len(s["near_misses"]) >= 2, t["id"]
         assert len({m["name"] for m in s["near_misses"]}) == len(s["near_misses"])

@@ -5,7 +5,9 @@ real office work has: inputs spread over files and sheets, values written in mor
 like matches and are not, and two or three outputs that must all be right. Each variant has a level (1 to 4, from its
 index) that adds rules on top of the previous level, so a pilot can place a model on the curve. Level 4 gives one key
 input as a scanned image (a PNG with no text layer: the agent must read it on screen; a shell cannot), or, for the two
-text families, compressed and local-time logs and fragments spread over folders with inconsistent front matter:
+text families, compressed and local-time logs and fragments spread over folders with inconsistent front matter. Level
+5 scales that up: two-page statements and long scanned lists, report sections whose text exists only as a scan and
+must be transcribed exactly, and a scanned note of request ids to leave out of the log counts:
 
 - hard_reconcile: bank payments against open invoices (a CSV and a workbook); the unpaid invoices and the paid total.
 - hard_contacts_merge: two contact lists (CSV and workbook, different date formats) merged into one, one row per email.
@@ -29,9 +31,9 @@ BASES = [f"{HOME}/Documents", f"{HOME}/Desktop"]
 
 
 def level_of(idx: int) -> int:
-    """1, 2, 3, 4, 1, 2, ...: every split of consecutive indices gets the same mix (levels 1 to 3 are the same variants
-    as when there were three levels, for every index whose idx % 4 == idx % 3)."""
-    return 1 + idx % 4
+    """1, 2, 3, 4, 5, 1, 2, ...: every split of consecutive indices gets the same mix. A level's variants depend only on
+    (seed, family, index), so a level-k variant is the same bytes whichever index rotation produced it."""
+    return 1 + idx % 5
 
 
 def table_png(title: str, rows: list, note: str = "") -> bytes:
@@ -56,6 +58,25 @@ def table_png(title: str, rows: list, note: str = "") -> bytes:
         y += lh
     if note:
         d.text((30, y + 14), note, font=f, fill=(70, 70, 70))
+    b = io.BytesIO()
+    im.save(b, format="PNG", optimize=False)
+    return b.getvalue()
+
+
+def text_png(text: str, width_chars: int = 58) -> bytes:
+    """A scanned page of plain text: long lines wrap at `width_chars`, blank lines stay. Deterministic PNG bytes."""
+    import textwrap
+
+    from PIL import Image, ImageDraw, ImageFont
+    f = ImageFont.load_default(size=22)
+    out = []
+    for line in text.split("\n"):
+        out += textwrap.wrap(line, width_chars) or [""]
+    w, lh = 60 + max(int(f.getlength(x)) for x in out if x) + 20, 34
+    im = Image.new("RGB", (max(w, 640), 60 + lh * len(out)), (251, 250, 246))
+    d = ImageDraw.Draw(im)
+    for i, line in enumerate(out):
+        d.text((40, 30 + i * lh), line, font=f, fill=(25, 25, 25))
     b = io.BytesIO()
     im.save(b, format="PNG", optimize=False)
     return b.getvalue()
@@ -88,10 +109,11 @@ def reconcile(rng, idx):
     lv = level_of(idx)
     tag = f"{pick(rng, ['q1', 'q2', 'q3', 'q4'])}_{rng.randint(100, 999)}"
     d = f"{pick(rng, BASES)}/finance_{tag}"
-    nums = rng.sample(range(1000, 9999), 18)
+    big = lv >= 5
+    nums = rng.sample(range(1000, 9999), 30 if big else 18)
     dues: set = set()
-    names = rng.sample(LAST, 10)
-    n_open = rng.randint(7, 10)
+    names = rng.sample(LAST, 16 if big else 10)
+    n_open = rng.randint(14, 18) if big else rng.randint(7, 10)
     open_inv = []
     for i in range(n_open):
         open_inv.append({"n": nums[i], "cust": f"{names[i % len(names)]} {pick(rng, SUFFIX)}",
@@ -125,7 +147,7 @@ def reconcile(rng, idx):
         pay(open_inv[split], round(amt - first, 2))
         r = paid_full[0]                                        # a refund on a paid invoice: ignored
         pay(open_inv[r], -round(rng.randint(500, 3000) / 100, 2), prefix="REFUND ")
-    for _ in range(rng.randint(3, 5)):
+    for _ in range(rng.randint(6, 9) if big else rng.randint(3, 5)):
         bank.append([_date(rng, bdates), f"{pick(rng, NOISE)} {rng.randint(10, 99)}", -rng.randint(1000, 90000) / 100])
     bank.sort(key=lambda r: r[0])
     paid = set(paid_full) | ({split} if split is not None else set())
@@ -141,6 +163,14 @@ def reconcile(rng, idx):
                        [[f"INV-{v['n']}", v["cust"], v["amt"], v["due"]] for v in archive]))
     bank_p, inv_p = (f"{d}/bank_statement_{tag}.png" if scan else f"{d}/bank_{tag}.csv"), f"{d}/invoices_{tag}.xlsx"
     bank_bytes = table_png(f"Statement {tag.upper()} - account 4471", bank_rows, "Amounts in EUR. Page 1 of 1.") if scan else csv_bytes(bank_rows)
+    pages = {}
+    if big:                                                 # two pages, the header repeated
+        half = (len(bank_rows) + 1) // 2
+        bank_p = f"{d}/bank_statement_{tag}_p1.png"
+        pages = {bank_p: table_png(f"Statement {tag.upper()} - account 4471", bank_rows[:half], "Amounts in EUR. Page 1 of 2."),
+                 f"{d}/bank_statement_{tag}_p2.png": table_png(f"Statement {tag.upper()} - account 4471 (continued)",
+                                                               [bank_rows[0]] + bank_rows[half:], "Page 2 of 2.")}
+        bank_bytes = pages[bank_p]
     out_csv, out_txt = f"{d}/unpaid.csv", f"{d}/paid_total.txt"
 
     def unpaid_rows(paid_set, key=lambda v: v["due"]):
@@ -153,7 +183,7 @@ def reconcile(rng, idx):
     check = {"kind": "all", "checks": [
         {"kind": "csv_table", "path": out_csv, "rows": want_rows, "tol": 0.005},
         {"kind": "text_file", "path": out_txt, "mode": "number", "expected": want_total, "tol": 0.005},
-        {"kind": "files_state", "must_exist": {bank_p: sha256(bank_bytes)}}]}
+        {"kind": "files_state", "must_exist": {p: sha256(b) for p, b in (pages or {bank_p: bank_bytes}).items()}}]}
 
     def sol(rows, tot):
         return _write(out_csv, csv_bytes(rows)) + _write(out_txt, (tot + "\n").encode())
@@ -171,7 +201,11 @@ def reconcile(rng, idx):
         rules += "; a smaller amount is a partial payment and the invoice stays unpaid; invoices on any other sheet are not open"
     if lv >= 3:
         rules += "; one invoice may be paid in several payments; negative amounts are refunds and change nothing"
-    if scan:
+    if big:
+        p2 = [p for p in pages if p != bank_p][0]
+        rules = (f"The bank statement is scanned on two pages, {tilde(bank_p)} and {tilde(p2)} (images: read them on "
+                 "screen). " + rules)
+    elif scan:
         rules = f"{tilde(bank_p)} is a scanned bank statement (an image: read it on screen). " + rules
     instr = phrase(rng, [
         "Reconcile {b} against {x}. {r}. Write {u}: the open invoices that are not paid, with the header "
@@ -186,10 +220,10 @@ def reconcile(rng, idx):
         "the paid open invoices in {t} as a single number with two decimals. The bank file must stay as it is."],
         b=tilde(bank_p), x=tilde(inv_p), r=rules, u=tilde(out_csv), t=tilde(out_txt))
     return Spec(family="hard_reconcile", app="libreoffice_calc", instruction=instr,
-                files={bank_p: bank_bytes, inv_p: xlsx_bytes(sheets)}, check=check,
+                files={**(pages or {bank_p: bank_bytes}), inv_p: xlsx_bytes(sheets)}, check=check,
                 oracle=sol(want_rows, want_total), near_misses=nm, open_cmd=["nautilus", d], allow=[out_csv, out_txt],
                 settle_s=3, multi_app=True,
-                difficulty={"horizon": "long", "level": lv, "skills": ["multi_file_join", "format_variants", "rule_retention"] + (["read_scan"] if scan else [])},
+                difficulty={"horizon": "long", "level": lv, "skills": ["multi_file_join", "format_variants", "rule_retention"] + (["read_scan"] if scan else []) + (["long_scan"] if big else [])},
                 params={"dir": d, "level": lv, "data": digest([bank_rows, sheets])})
 
 
@@ -212,7 +246,7 @@ def contacts_merge(rng, idx):
     lv = level_of(idx)
     tag = rng.randint(100, 999)
     d = f"{pick(rng, BASES)}/contacts_{tag}"
-    n = rng.randint(9, 13)
+    n = rng.randint(22, 26) if lv >= 5 else rng.randint(9, 13)
     people, seen = [], set()
     while len(people) < n:
         f, l = pick(rng, FIRST), pick(rng, LAST)
@@ -342,6 +376,10 @@ def report_assemble(rng, idx):
         frags.append({"title": t, "order": orders[i], "status": status, "rev": 1, "body": body})
     if not any(f["status"] == "draft" for f in frags):
         frags[0]["status"] = "draft"
+    for f in frags[1:]:                                          # at least three final sections, one draft kept
+        if sum(x["status"] == "final" for x in frags) >= 3:
+            break
+        f["status"] = "final"
     if lv >= 2:
         keep = [f for f in frags if f["status"] == "final"]
         base = pick(rng, keep)                                   # a newer revision of a final section
@@ -364,7 +402,17 @@ def report_assemble(rng, idx):
         f["late"] = lv >= 4 and rng.random() < 0.5
         txt = (f"{key('title')}: {f['title']}\n{key('order')}: {f['order']}\n{key('status')}: {st}\n"
                + (f"{key('rev')}: {f['rev']}\n" if lv >= 2 else "") + "---\n" + "\n\n".join(f["body"]) + "\n")
-        files[f"{d}/{'late/' if f['late'] else ''}{nm_}_{slug}.txt"] = txt.encode()
+        f["path"] = f"{d}/{'late/' if f['late'] else ''}{nm_}_{slug}.txt"
+        files[f["path"]] = txt.encode()
+    scanned = []
+    if lv >= 5:                                              # two kept sections exist only as scans
+        titles = [f["title"] for f in frags]
+        ok = [f for f in frags if f["status"] == "final" and f["rev"] == 1 and titles.count(f["title"]) == 1]
+        for f in rng.sample(ok, min(2, len(ok))):
+            txt = files.pop(f["path"]).decode()
+            f["path"] = f["path"][:-4] + ".png"
+            files[f["path"]] = text_png(txt.rstrip("\n"))
+            scanned.append(f["path"])
     doc_title = f"{prod} report {pick(rng, ['Q1', 'Q2', 'Q3', 'Q4'])} {rng.randint(2025, 2027)}"
     out = f"{d}/report.docx"
 
@@ -406,6 +454,10 @@ def report_assemble(rng, idx):
     if lv >= 4:
         rules += (f". The fragments are in {tilde(d)} and in its sub-folder late; front matter keys and the status value may "
                   "be written in any letter case")
+    if scanned:
+        rules += (". Some fragments exist only as scans (.png files of the same text: read them on screen; a long paragraph "
+                  "wraps over several lines in the scan, and a blank line separates paragraphs); their text must be "
+                  "copied exactly")
     instr = phrase(rng, [
         "The folder {d} holds report fragments: each .txt file starts with title:, order: and status: lines{rv}, then a "
         "line ---, then the body (paragraphs separated by blank lines). Write the Writer document {o} whose first paragraph "
@@ -420,7 +472,7 @@ def report_assemble(rng, idx):
                 check={"kind": "docx_paragraphs", "path": out, "paragraphs": want}, oracle=sol(want), near_misses=nm,
                 open_cmd=["nautilus", d], allow=[out], settle_s=3, multi_app=True,
                 difficulty={"horizon": "long", "level": lv, "skills": ["front_matter", "selection", "ordering", "rule_retention"]},
-                params={"dir": d, "level": lv, "code": code, "product": prod, "title": doc_title,
+                params={"dir": d, "level": lv, "code": code, "product": prod, "title": doc_title, "scanned": scanned,
                         "data": digest([sorted((k, sha256(v)) for k, v in files.items())])})
 
 
@@ -434,13 +486,13 @@ def inventory_valuation(rng, idx):
     tag = rng.randint(100, 999)
     d = pick(rng, BASES)
     whs = rng.sample(WAREHOUSES, rng.randint(3, 5))
-    skus = [f"{p[:3].upper()}-{rng.randint(100, 999)}" for p in rng.sample(PRODUCTS, 10)]
+    skus = [f"{p[:3].upper()}-{rng.randint(100, 999)}" for p in rng.sample(PRODUCTS, 20 if lv >= 5 else 10)]
     skus = sorted(set(skus))
     cost = {s: rng.randint(150, 9900) / 100 for s in skus}
     disc = set(rng.sample(skus, 2))
     missing = set(rng.sample([s for s in skus if s not in disc], 2)) if lv >= 2 else set()
     stock = []
-    for _ in range(rng.randint(14, 20)):
+    for _ in range(rng.randint(30, 36) if lv >= 5 else rng.randint(14, 20)):
         stock.append([pick(rng, skus), pick(rng, whs), rng.randint(1, 400)])
     if lv >= 2:
         for _ in range(2):
@@ -617,8 +669,10 @@ def log_triage(rng, idx):
         text = "".join(f"{shown(p, ts)} {lvl} [{c}] {pick(rng, MSGS)} req={r} ms={m}\n" for ts, lvl, c, r, m in v).encode()
         files[p] = gzip.compress(text, compresslevel=9, mtime=0) if p.endswith(".gz") else text
 
+    excluded: list = []
+
     def summary(levels=("ERROR", "FATAL") if lv >= 3 else ("ERROR",), archive=False, end_incl=False, dedupe=lv >= 3,
-                health=False):
+                health=False, exclude=True):
         seen, counts, best = set(), {}, None
         for p, v in lines.items():
             if "/archive/" in p and not archive:
@@ -630,12 +684,21 @@ def log_triage(rng, idx):
                     continue
                 if dedupe and (c, r) in seen:
                     continue
+                if exclude and r in excluded:
+                    continue
                 seen.add((c, r))
                 counts[c] = counts.get(c, 0) + 1
                 if best is None or m > best[0]:
                     best = (m, r)
         rows = [["component", "errors"]] + [[c, counts[c]] for c in sorted(counts, key=lambda c: (-counts[c], c))]
         return rows, best[1]
+    note_p = f"{root}/incident_note.png"
+    if lv >= 5:                                              # test traffic, listed only on a scanned note
+        counted = sorted({(m, r) for p, v in lines.items() if "/archive/" not in p for ts, lvl, c, r, m in v
+                          if lvl in ("ERROR", "FATAL") and c != "healthcheck" and w0 <= ts < w1}, reverse=True)
+        excluded = [counted[0][1]] + [r for _, r in rng.sample(counted[1:], min(5, len(counted) - 1))]
+        files[note_p] = text_png(f"Incident note, {day}\n\nThe requests below were synthetic test traffic. Leave every "
+                                 "log line with one of these request ids out of error reports:\n\n" + "\n".join(sorted(excluded)))
     rows, slow = summary()
     out_csv, out_txt = f"{root}/error_summary.csv", f"{root}/slowest.txt"
     check = {"kind": "all", "checks": [{"kind": "csv_table", "path": out_csv, "rows": rows},
@@ -647,6 +710,8 @@ def log_triage(rng, idx):
              ("by_name", ([rows[0]] + sorted(rows[1:]), slow))]
     if lv >= 2:
         cands.append(("archive_read", summary(archive=True)))
+    if lv >= 5:
+        cands.append(("test_traffic_counted", summary(exclude=False)))
     if lv >= 3:
         cands.append(("fatal_ignored", summary(levels=("ERROR",))))
         cands.append(("not_deduplicated", summary(dedupe=False)))
@@ -662,6 +727,8 @@ def log_triage(rng, idx):
     if lv >= 4:
         rules += ("; the compressed .log.gz files directly in the logs folder count too; worker.log writes local time with a "
                   "+02:00 offset (two hours ahead of UTC), and the window above is in UTC")
+    if lv >= 5:
+        rules += f"; leave out every line whose request id is listed in the scanned note {tilde(note_p)} (an image: read it on screen)"
     instr = phrase(rng, [
         "Triage the service logs in {l}: {r}. Write {c} with the header component,errors, one row per component that has "
         "at least one, most errors first (ties by component name A to Z), and write in {t} only the req= id of the "
