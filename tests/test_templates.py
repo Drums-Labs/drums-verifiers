@@ -65,6 +65,7 @@ def test_train_toml_renders_to_the_d1_recipe_plus_the_d2_levers(env):
     h = src["env"]["agent"]["harness"]
     assert h == {"id": "drums-chat", "screenshots_full": 3, "screenshots_total": 6, "downscale": 0.5, "screenshots_stride": 3}
     assert src["env"]["agent"]["max_turns"] == 15 and src["env"]["taskset"]["task"]["tools"]["obs_width"] == 1280
+    assert src["env"]["taskset"]["task"]["tools"]["coordinates"] == "relative_1000"     # Qwen3.5's native grid
     assert src["env"]["record_path"] == str(tmp / "runs" / "train" / "drums-record.jsonl")
 
 
@@ -94,6 +95,7 @@ def test_eval_runs_the_agent_exactly_as_training(env):
     train_env = tomllib.loads(R.render_train(cfg(), ids, tmp))["orchestrator"]["train"]["source"][0]["env"]
     eval_env = e["source"][0]["env"]
     assert eval_env["agent"] == train_env["agent"] and eval_env["taskset"]["task"] == train_env["taskset"]["task"]
+    assert eval_env["taskset"]["task"]["tools"]["coordinates"] == "relative_1000"
     assert eval_env["record_path"].endswith("eval/last-heldout/last-heldout.jsonl")
 
 

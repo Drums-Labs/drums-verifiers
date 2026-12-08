@@ -67,6 +67,23 @@ computer_write_file, computer_list_dir, computer_office_convert, computer_spread
 computer_browser_open). Files are shared: a file the browser downloads is in ~/Downloads for the shell at once.
 When the task is complete, reply with a short message and no tool call."""
 
+PIXELS_LINE = "Coordinates are pixels of the screenshot you see ({w}x{h}); (0, 0) is the top-left corner."
+GRID_LINE = ("Coordinates are on a 0-1000 grid over the screenshot you see: (0, 0) is the top-left corner and (1000, 1000) "
+             "the bottom-right.")
+HYBRID_PIXELS = "coordinates are pixels of the\n{w}x{h} screenshot"
+HYBRID_GRID = "coordinates are on a 0-1000 grid over the\nscreenshot, (0, 0) top-left and (1000, 1000) bottom-right"
+
+
+def system_prompt(style: str, obs: tuple[int, int], coordinates: str = "pixels") -> str:
+    """The system prompt of a tool style. relative_1000 (drums, hybrid) replaces the pixel coordinates sentence."""
+    if style == "scalecua":
+        return S.build_system_prompt()
+    if style == "hybrid":
+        p = HYBRID_PROMPT if coordinates == "pixels" else HYBRID_PROMPT.replace(HYBRID_PIXELS, HYBRID_GRID)
+    else:
+        p = SYSTEM_PROMPT if coordinates == "pixels" else SYSTEM_PROMPT.replace(PIXELS_LINE, GRID_LINE)
+    return p.format(w=obs[0], h=obs[1])
+
 
 class DrumsTaskData(vf.TaskData):
     osworld: dict
@@ -297,6 +314,17 @@ def nothing_started(e) -> bool:
 STOP_CODES = frozenset({"budget_exceeded", "workspace_budget_exceeded", "credits_required",
                         "run_cancelled", "run_stopped", "run_ended"})
 log = logging.getLogger("drums_verifiers")
+_SPACES_LOGGED: set = set()
+
+
+def coordinate_space(tools) -> str:
+    """The coordinate space the model is told and the tools apply, logged once per process (and recorded per row)."""
+    space = (("relative_1000" if tools.relative_coordinates else "pixels") if tools.style == "scalecua"
+             else tools.coordinates)
+    if (tools.style, space) not in _SPACES_LOGGED:
+        _SPACES_LOGGED.add((tools.style, space))
+        log.warning("drums_verifiers: coordinates=%s (tools style %s)", space, tools.style)
+    return space
 
 
 class TrainingStopped(RuntimeError):
@@ -457,6 +485,7 @@ class DrumsEnv(vf.Env[DrumsEnvConfig]):
     async def _play(self, task: DrumsTask, agents, env, parent: str | None, episode_id: str, extra: dict) -> None:
         tools = task.config.tools
         obs = (tools.obs_width, tools.obs_height)
+        space = coordinate_space(tools)
         png = await asyncio.to_thread(env.screenshot)
         steps0 = await asyncio.to_thread(step_count, env)
         rec = FrameRecorder.for_env(env.id, getattr(env, "record", None), task.data.osworld)
@@ -465,8 +494,7 @@ class DrumsEnv(vf.Env[DrumsEnvConfig]):
         child = task.with_data(drums_steps=steps0, drums_turn_cap=self.config.agent.max_turns,
             drums_transcript=self.config.transcript, drums_frames=str(rec.root) if rec else None,
             prompt=_first_message(task.data.osworld.get("instruction", ""), png, obs, tools.style),
-            system_prompt=(S.build_system_prompt() if tools.style == "scalecua" else
-                           (HYBRID_PROMPT if tools.style == "hybrid" else SYSTEM_PROMPT).format(w=obs[0], h=obs[1])),
+            system_prompt=system_prompt(tools.style, obs, tools.coordinates),
             drums_env_id=env.id, drums_episode=env.record.get("episode"), drums_parent=parent)
         t0 = time.time()
         trace = await agents.agent.run(child)
@@ -483,7 +511,7 @@ class DrumsEnv(vf.Env[DrumsEnvConfig]):
                       "rewards": {k: (v.value if v is not None else None) for k, v in trace.rewards.items()},
                       "dropped": trace.dropped, "ok": trace.ok, "errors": [e.type + ": " + e.message[:300] for e in trace.errors],
                       "turns": trace.num_turns, "actions": d.get("actions"), "stop": trace.stop_condition,
-                      "agent_s": round(time.time() - t0, 3), **extra})
+                      "agent_s": round(time.time() - t0, 3), "coordinates": space, **extra})
         if rec is not None:
             reward = trace.reward if (trace.ok and not trace.is_dropped) else None
             await asyncio.to_thread(rec.finish, {"episode_id": episode_id, "task": task.data.osworld.get("id"), "reward": reward,

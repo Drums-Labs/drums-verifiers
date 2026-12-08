@@ -115,6 +115,8 @@ env.taskset.task.tools.style = "drums"
 env.taskset.task.tools.obs_width = 1280
 env.taskset.task.tools.obs_height = 720
 env.taskset.task.tools.pause_s = 1.0
+# Qwen3.5 clicks on a 0..1000 grid, not in pixels (Qwen3-VL cookbook computer_use.ipynb: "The screen's resolution is 1000x1000")
+env.taskset.task.tools.coordinates = "relative_1000"
 env.taskset.task.verify_timeout_s = 600.0
 env.fork_n = 0                                  # one desktop per rollout; group_size makes the groups
 env.max_concurrent_agents = "@MAX_INFLIGHT@"

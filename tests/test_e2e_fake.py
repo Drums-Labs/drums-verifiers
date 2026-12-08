@@ -222,3 +222,26 @@ def test_throughput_window_runs_end_to_end(servers):
                     "--env.agent.harness.screenshots-stride", "2")
     assert len(rows) == 2 and all(r["valid"] and r["ok"] for r in rows)
     assert sorted(r["reward"] for r in rows) == [0.0, 1.0]
+
+
+def test_qwen_shapes_on_the_grid_are_adapted_end_to_end(servers):
+    """Base Qwen3.5's calls (an x pair, a coordinate key with a float, a drag by start/end coordinates) on the 0..1000
+    grid: the chat program rewrites them, the history the model sees next carries the rewritten calls, the tools run them
+    on the screen and the transcript says what was adapted."""
+    d, dp, _, cpq = servers
+    port, log = free_port(), d / "qwen-calls.jsonl"
+    mock = subprocess.Popen([sys.executable, os.path.join(ROOT, "examples", "mock_policy.py"), "--port", str(port),
+                             "--plans", "qwen", "--log", str(log)])
+    try:
+        time.sleep(1.5)
+        rows = run_eval(d, dp, port, cpq, "qwen", "--env.taskset.task.tools.coordinates", "relative_1000")
+    finally:
+        mock.kill()
+    r = rows[0]
+    assert r["ok"] and r["coordinates"] == "relative_1000"
+    assert [(t["tool"], t["status"], t.get("adapted")) for t in r["transcript"]] == [
+        ("computer_click", "ok", ["x_pair"]), ("computer_move", "ok", ["coordinate_key", "rounded"]),
+        ("computer_drag", "ok", ["coordinate_key"])]
+    last = [json.loads(line) for line in open(log)][-1]
+    assert last["history_args"] == ['{"x": 500, "y": 500, "clicks": 2}', '{"x": 250, "y": 750}',
+                                    '{"x1": 0, "y1": 0, "x2": 1000, "y2": 1000}']

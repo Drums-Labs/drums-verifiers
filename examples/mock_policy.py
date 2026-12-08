@@ -36,6 +36,9 @@ def plan_steps(name, icon, rnd):
                 ("computer_screenshot", {})]
     if name == "long":
         return [("computer_move", {"x": 100 + 40 * k, "y": 300}) for k in range(15)]
+    if name == "qwen":                 # base Qwen3.5's shapes on its 0..1000 grid (the shape adapter rewrites them)
+        return [("computer_click", {"x": [500, 500], "clicks": 2}), ("computer_move", {"coordinate": [250.4, 750]}),
+                ("computer_drag", {"start_coordinate": [0, 0], "end_coordinate": [1000, 1000]})]
     if name in ("crash", "quarantine"):
         return [("computer_type_text", {"text": name.upper()}), ("computer_screenshot", {})]
     x, y = rnd.randint(300, 900), rnd.randint(200, 500)
@@ -116,7 +119,9 @@ class Policy:
         if self.log:
             with self.lock, open(self.log, "a") as f:
                 f.write(json.dumps({"t": time.time(), "plan": plan, "seed": seed, "turn": i, "n_messages": len(msgs),
-                                    "tools": len(body.get("tools") or []), **prompt_estimate(body), "reply": msg}) + "\n")
+                                    "tools": len(body.get("tools") or []), **prompt_estimate(body), "reply": msg,
+                                    "history_args": [tc["function"]["arguments"] for m in assistants
+                                                     for tc in m.get("tool_calls") or []]}) + "\n")
         return {"id": "chatcmpl-" + uuid.uuid4().hex[:16], "object": "chat.completion", "created": int(time.time()),
                 "model": body.get("model", "mock"),
                 "choices": [{"index": 0, "message": msg, "finish_reason": finish}],

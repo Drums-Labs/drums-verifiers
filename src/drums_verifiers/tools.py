@@ -1,7 +1,8 @@
 """The computer: one MCP tool server per rollout, bound to the rollout's Drums env (TaskData.drums_env_id).
 
 Every tool is one action in the env (a pyautogui step through the Drums SDK), then a pause, then a screenshot that comes back
-to the model as an image (resized to the observation size). Coordinates are pixels of that screenshot.
+to the model as an image (resized to the observation size). Coordinates are pixels of that screenshot, or with
+`coordinates = "relative_1000"` points on a 0..1000 grid over it (the Qwen3-VL convention), mapped straight to the screen.
 
 An infrastructure failure (drumsd down, the env gone, a guest error) is not the model's fault: the tool records it in the
 rollout state (`infra_error`), the task's stop hook ends the rollout before the next model call, and the reward refuses to
@@ -18,10 +19,12 @@ import time
 from typing import Annotated, Literal
 
 import verifiers.v1 as vf
-from mcp.server.mcpserver import Image
+from mcp.server.mcpserver import Context, Image
 from pydantic import Field
+from verifiers.v1.utils.decorators import discover_decorated
 
 from . import actions as A
+from .coords import ADAPTED_META
 from .episodes import FrameRecorder
 from . import scalecua as S
 from . import sdk
@@ -38,11 +41,26 @@ class DrumsState(vf.State):
     action_s: float = 0.0
     transcript: list[dict] = []
     """One entry per tool call, in order (when the env's `transcript` flag is on): tool, arguments (JSON, cut to
-    ARGS_MAX characters), status, latency_s (the whole call: action, pause and screenshot), t (unix time at the end)."""
+    ARGS_MAX characters), status, latency_s (the whole call: action, pause and screenshot), t (unix time at the end), and
+    `adapted` (the shape adapter's reasons, coords.py) when the chat program rewrote the call's arguments."""
 
 
 ARGS_MAX = 200
 """Characters of a tool call's JSON arguments kept in the transcript."""
+CTX = "drums_mcp_context"
+"""The MCP Context parameter added to every tool (MCPServer leaves it out of the tool's schema): the request's _meta."""
+
+
+def adapted_reasons(ctx) -> list[str] | None:
+    """The shape adapter's reasons the chat program sent with this call (coords.ADAPTED_META in the request _meta)."""
+    try:
+        meta = ctx.request_context.meta if ctx is not None else None
+    except (AttributeError, ValueError):
+        return None
+    if meta is None:
+        return None
+    got = meta.get(ADAPTED_META) if isinstance(meta, dict) else (getattr(meta, "model_extra", None) or {}).get(ADAPTED_META)
+    return [str(r) for r in got] if isinstance(got, list) and got else None
 
 
 def call_status(before: tuple, after: tuple, result) -> str:
@@ -77,6 +95,10 @@ class ComputerConfig(vf.ToolsetConfig):
     """drumsd token file; default $DRUMS_TOKEN_FILE, then /etc/drums/token, then $DRUMS_TOKEN."""
     relative_coordinates: bool = True
     """scalecua style only: coordinates in 0..1000 (the ScaleCUA RL checkpoints' setting); False = screenshot pixels."""
+    coordinates: Literal["pixels", "relative_1000"] = "pixels"
+    """drums and hybrid styles: the space of click, move, drag and scroll coordinates. pixels: pixels of the screenshot
+    the model sees. relative_1000: a 0..1000 grid over the screenshot ((1000, 1000) the bottom-right corner), mapped
+    straight to the screen; the native space of Qwen3-VL / Qwen3.5 (the cookbook's computer_use.ipynb)."""
 
 
 class DesktopToolset(vf.Toolset[ComputerConfig, DrumsState]):
@@ -89,6 +111,7 @@ class DesktopToolset(vf.Toolset[ComputerConfig, DrumsState]):
 
         @functools.wraps(fn)
         async def logged(*args, **kwargs):
+            ctx = kwargs.pop(CTX, None)
             if not getattr(self, "transcript_on", True):
                 return await fn(*args, **kwargs)
             st = self.state
@@ -104,9 +127,16 @@ class DesktopToolset(vf.Toolset[ComputerConfig, DrumsState]):
                     a = json.dumps(kwargs, default=str, ensure_ascii=False)
                 except (TypeError, ValueError):
                     a = str(kwargs)
-                self.state.transcript.append({"tool": tool, "args": a[:ARGS_MAX], "status": status,
-                                              "latency_s": round(time.monotonic() - t0, 3), "t": round(time.time(), 3)})
-        logged.__signature__ = inspect.signature(fn)
+                entry = {"tool": tool, "args": a[:ARGS_MAX], "status": status,
+                         "latency_s": round(time.monotonic() - t0, 3), "t": round(time.time(), 3)}
+                adapted = adapted_reasons(ctx)
+                if adapted:
+                    entry["adapted"] = adapted
+                self.state.transcript.append(entry)
+        sig = inspect.signature(fn)
+        ctx_param = inspect.Parameter(CTX, inspect.Parameter.KEYWORD_ONLY, default=None, annotation=Context | None)
+        logged.__signature__ = sig.replace(parameters=[*sig.parameters.values(), ctx_param])
+        logged.__annotations__ = {**getattr(fn, "__annotations__", {}), CTX: Context | None}
         return super()._with_state(logged)
 
     async def setup_task(self, task) -> None:
@@ -178,8 +208,19 @@ class DesktopToolset(vf.Toolset[ComputerConfig, DrumsState]):
 
 
 class ComputerToolset(DesktopToolset):
-    """Drums' own tools: one tool per action, coordinates in screenshot pixels."""
+    """Drums' own tools: one tool per action, coordinates in screenshot pixels (or on the 0..1000 grid)."""
     TOOL_PREFIX = "computer"
+
+    @property
+    def relative(self) -> bool:
+        return self.config.coordinates == "relative_1000"
+
+    def register(self, mcp) -> None:
+        if not self.relative:              # pixels: exactly verifiers' registration (the tool schema is unchanged)
+            return super().register(mcp)
+        for fn in discover_decorated(self, "tool"):
+            desc = (fn.__doc__ or "").strip().replace("in screenshot pixels", "on the 0-1000 grid") or None
+            mcp.add_tool(self._with_state(fn), name=getattr(fn, "tool_name", None) or fn.__name__, description=desc)
 
     @vf.tool
     async def screenshot(self):
@@ -190,7 +231,7 @@ class ComputerToolset(DesktopToolset):
     async def click(self, x: int, y: int, button: str = "left", clicks: int = 1):
         """Click at (x, y) in screenshot pixels. button: left, right or middle; clicks: 1, 2 (double) or 3."""
         try:
-            code = A.click(x, y, self.obs, self.screen or self.obs, button, clicks)
+            code = A.click(x, y, self.obs, self.screen or self.obs, button, clicks, self.relative)
         except A.ActionError as e:
             return self._invalid(e)
         return await self._do(f"click({x}, {y}, {button}, {clicks})", code)
@@ -199,7 +240,7 @@ class ComputerToolset(DesktopToolset):
     async def move(self, x: int, y: int):
         """Move the mouse to (x, y) in screenshot pixels."""
         try:
-            code = A.move(x, y, self.obs, self.screen or self.obs)
+            code = A.move(x, y, self.obs, self.screen or self.obs, self.relative)
         except A.ActionError as e:
             return self._invalid(e)
         return await self._do(f"move({x}, {y})", code)
@@ -208,7 +249,7 @@ class ComputerToolset(DesktopToolset):
     async def drag(self, x1: int, y1: int, x2: int, y2: int):
         """Drag with the left button from (x1, y1) to (x2, y2)."""
         try:
-            code = A.drag(x1, y1, x2, y2, self.obs, self.screen or self.obs)
+            code = A.drag(x1, y1, x2, y2, self.obs, self.screen or self.obs, self.relative)
         except A.ActionError as e:
             return self._invalid(e)
         return await self._do(f"drag({x1}, {y1} -> {x2}, {y2})", code)
@@ -217,7 +258,7 @@ class ComputerToolset(DesktopToolset):
     async def scroll(self, x: int, y: int, amount: int):
         """Scroll at (x, y): positive amount scrolls up, negative scrolls down."""
         try:
-            code = A.scroll(x, y, amount, self.obs, self.screen or self.obs)
+            code = A.scroll(x, y, amount, self.obs, self.screen or self.obs, self.relative)
         except A.ActionError as e:
             return self._invalid(e)
         return await self._do(f"scroll({x}, {y}, {amount})", code)

@@ -1,7 +1,8 @@
 """Computer-use actions as pyautogui code, and screenshots as model observations.
 
 The model sees every screenshot resized to the observation size (default 1280x720) and gives coordinates in that space;
-they are scaled to the desktop's real size (drumsd envs: 1920x1080) before they run. Each action is one `pyautogui` step
+they are scaled to the desktop's real size (drumsd envs: 1920x1080) before they run. With `relative=True` the
+coordinates are on a 0..1000 grid over the screenshot instead (the Qwen3-VL convention) and map straight to the screen. Each action is one `pyautogui` step
 in the env, the same code path OSWorld's DesktopEnv uses for its pyautogui action space."""
 from __future__ import annotations
 
@@ -33,6 +34,18 @@ def to_screen(x: float, y: float, obs: tuple[int, int], screen: tuple[int, int])
     return int(round(x * sw / ow)), int(round(y * sh / oh))
 
 
+def grid_to_screen(x: float, y: float, screen: tuple[int, int]) -> tuple[int, int]:
+    """0..1000 grid point -> real screen pixel ((1000, 1000) is the bottom-right pixel). Off-grid points are refused."""
+    sw, sh = screen
+    if not (0 <= x <= 1000 and 0 <= y <= 1000):
+        raise ActionError(f"coordinate ({x}, {y}) is outside the 0..1000 grid")
+    return min(sw - 1, round(x * sw / 1000)), min(sh - 1, round(y * sh / 1000))
+
+
+def _xy(x, y, obs, screen, relative: bool) -> tuple[int, int]:
+    return grid_to_screen(x, y, screen) if relative else to_screen(x, y, obs, screen)
+
+
 def _keys(keys: str) -> list[str]:
     parts = [p.strip().lower() for p in str(keys).replace(" ", "+").split("+") if p.strip()]
     if not parts:
@@ -40,27 +53,27 @@ def _keys(keys: str) -> list[str]:
     return [KEY_ALIASES.get(p, p) for p in parts]
 
 
-def click(x, y, obs, screen, button="left", clicks=1) -> str:
+def click(x, y, obs, screen, button="left", clicks=1, relative=False) -> str:
     if button not in BUTTONS:
         raise ActionError(f"button must be one of {BUTTONS}")
     if int(clicks) not in (1, 2, 3):
         raise ActionError("clicks must be 1, 2 or 3")
-    sx, sy = to_screen(x, y, obs, screen)
+    sx, sy = _xy(x, y, obs, screen, relative)
     return f"pyautogui.click({sx}, {sy}, clicks={int(clicks)}, button={button!r})"
 
 
-def move(x, y, obs, screen) -> str:
-    sx, sy = to_screen(x, y, obs, screen)
+def move(x, y, obs, screen, relative=False) -> str:
+    sx, sy = _xy(x, y, obs, screen, relative)
     return f"pyautogui.moveTo({sx}, {sy})"
 
 
-def drag(x1, y1, x2, y2, obs, screen) -> str:
-    a, b = to_screen(x1, y1, obs, screen), to_screen(x2, y2, obs, screen)
+def drag(x1, y1, x2, y2, obs, screen, relative=False) -> str:
+    a, b = _xy(x1, y1, obs, screen, relative), _xy(x2, y2, obs, screen, relative)
     return f"pyautogui.moveTo({a[0]}, {a[1]}); pyautogui.dragTo({b[0]}, {b[1]}, duration=0.5, button='left')"
 
 
-def scroll(x, y, amount, obs, screen) -> str:
-    sx, sy = to_screen(x, y, obs, screen)
+def scroll(x, y, amount, obs, screen, relative=False) -> str:
+    sx, sy = _xy(x, y, obs, screen, relative)
     return f"pyautogui.moveTo({sx}, {sy}); pyautogui.scroll({int(amount)})"
 
 
