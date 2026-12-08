@@ -40,7 +40,7 @@ class Gateway:
                     self.end_headers()
                     return
                 if self.command == "POST" and self.path == "/v1/runs":
-                    code, out = 201, {"object": "trainer_run", "id": "trun_1", "status": "running"}
+                    code, out = 201, {"object": "trainer_run", "id": "trun_1", "status": "running", "label": "run-trun1"}
                 elif self.command == "PATCH":
                     code, out = 202, {"id": "trun_1", "status": "running", "buffered": True}
                 else:
@@ -77,7 +77,7 @@ def gateway():
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("DRUMS_RL_RUNS", str(tmp_path / "runs"))
     monkeypatch.setenv("DRUMS_RL_WEIGHTS", str(tmp_path / "weights"))
-    for k in ("DRUMS_URL", "DRUMS_TOKEN", "DRUMS_REPORT_URL", "DRUMS_REPORT_TOKEN", "DRUMS_TRAINING_RUN_ID"):
+    for k in ("DRUMS_URL", "DRUMS_TOKEN", "DRUMS_REPORT_URL", "DRUMS_REPORT_TOKEN", "DRUMS_TRAINING_RUN_ID", "DRUMS_RUN_ID", "DRUMS_RUN_LABEL"):
         monkeypatch.delenv(k, raising=False)
     return tmp_path
 
@@ -121,7 +121,8 @@ def test_progress_is_the_last_complete_checkpoint_and_the_mean_reward(env):
     checkpoint(run_dir, 3)
     checkpoint(run_dir, 4, complete=False)          # a step the trainer has not finished saving is not reported
     records(run_dir / "rec.jsonl", [1.0, 0.0, None, 0.5])
-    assert rep.progress() == {"step": 3, "rollouts_total": 4, "steps": [{"step": 3, "reward_mean": 0.5}]}
+    # step 3 was first seen with 4 rollouts already scored: they belong to earlier steps, none to step 3 yet
+    assert rep.progress() == {"step": 3, "rollouts_total": 4, "steps": [{"step": 3, "reward_mean": 0.5, "rollouts": 0, "desktops_provisioned": 128}]}
 
 
 def test_open_heartbeat_close_against_the_gateway(env, gateway, monkeypatch):
@@ -146,7 +147,7 @@ def test_open_heartbeat_close_against_the_gateway(env, gateway, monkeypatch):
     assert b["total_steps"] == 64 and b["desktops_provisioned"] == 128 and len(b["name"]) <= 120
     beat = next(c for c in rest if c["method"] == "PATCH")
     assert beat["path"] == "/v1/runs/trun_1" and beat["body"]["step"] == 1
-    assert beat["body"]["steps"] == [{"step": 1, "reward_mean": 0.5}]
+    assert beat["body"]["steps"] == [{"step": 1, "reward_mean": 0.5, "rollouts": 2, "desktops_provisioned": 128}]
     closed = rest[-1]
     assert closed["method"] == "POST" and closed["path"] == "/v1/runs/trun_1/close"
     assert closed["body"]["status"] == "completed" and closed["body"]["reason"].startswith("budget reached")
@@ -355,3 +356,70 @@ def test_close_reports_the_last_checkpoint_before_the_run_ends(env, gateway, mon
         assert gateway.calls[-1]["path"] == "/v1/runs/trun_1/close"
     finally:
         c.close()
+
+
+# ---- the run's desktops carry the run ---------------------------------------------------------------------------------
+
+def test_the_env_workers_learn_the_run_so_their_desktops_carry_it(env, gateway, monkeypatch):
+    """prime-rl's env workers are child processes: drums_rl puts the gateway run in their environment, and
+    drums_verifiers.sdk sends it on every desktop create, so the gateway labels those desktops with the run."""
+    monkeypatch.setenv("DRUMS_URL", gateway.url + "/")
+    monkeypatch.setenv("DRUMS_TOKEN", TOKEN)
+    run_dir = env / "runs" / "train"
+    with R.Reporter(config(), run_dir, run_dir / "rec.jsonl", every_s=60) as rep:
+        assert rep.id == "trun_1"
+        assert R.os.environ["DRUMS_RUN_ID"] == "trun_1" and R.os.environ["DRUMS_RUN_LABEL"] == "run-trun1"
+        assert R.child_env()["DRUMS_RUN_ID"] == "trun_1"           # what run_stoppable hands prime-rl
+        rep.close("completed", "done")
+    assert "DRUMS_RUN_ID" not in R.os.environ and "DRUMS_RUN_LABEL" not in R.os.environ
+
+
+def test_a_run_reported_to_another_gateway_does_not_tag_these_desktops(env, gateway, monkeypatch):
+    monkeypatch.setenv("DRUMS_URL", "http://127.0.0.1:7070")      # desktops from a drumsd host
+    monkeypatch.setenv("DRUMS_TOKEN", TOKEN)
+    monkeypatch.setenv("DRUMS_REPORT_URL", gateway.url)
+    run_dir = env / "runs" / "train"
+    with R.Reporter(config(), run_dir, run_dir / "rec.jsonl", every_s=60) as rep:
+        assert rep.id == "trun_1"
+        assert "DRUMS_RUN_ID" not in R.os.environ
+
+
+def test_sdk_creates_send_the_run_headers_and_nothing_else_changes():
+    path = Path(__file__).resolve().parents[1] / "src" / "drums_verifiers" / "sdk.py"     # this checkout's, not an installed copy
+    spec = importlib.util.spec_from_file_location("drums_verifiers_sdk_under_test", path)
+    sdk = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sdk)
+
+    assert sdk.run_headers({}) == {}
+    h = sdk.run_headers({"DRUMS_RUN_ID": "f41afec2-b592-4f6b-bfe9-a5b2f63922f2", "DRUMS_RUN_LABEL": "run-f41afec2"})
+    assert h == {"X-Drums-Run-Id": "f41afec2-b592-4f6b-bfe9-a5b2f63922f2", "X-Drums-Run-Label": "run-f41afec2"}
+
+    class Fake:                                   # drums-sdk 0.3.0's Client.call signature
+        def __init__(self):
+            self.calls = []
+
+        def call(self, method, path, body=None, raw=False, timeout=None, headers=None):
+            self.calls.append((method, path, headers))
+            return {}
+
+    c = sdk.tag_creates(Fake(), h)
+    c.call("POST", "/v1/slots", {"checkpoint": "osworld-ubuntu"})
+    c.call("POST", "/v1/slots", {}, headers={"X-Drums-Run-Label": "mine"})       # what the call names wins
+    c.call("GET", "/v1/slots")
+    c.call("POST", "/v1/slots/abc/step", {})
+    assert c.calls[0] == ("POST", "/v1/slots", h)
+    assert c.calls[1][2] == {**h, "X-Drums-Run-Label": "mine"}
+    assert c.calls[2][2] is None and c.calls[3][2] is None
+    plain = Fake()
+    assert sdk.tag_creates(plain, {}) is plain and "call" not in vars(plain)
+
+
+def test_each_step_row_counts_its_own_rollouts(env):
+    run_dir = env / "runs" / "train"
+    rep = R.Reporter(config(), run_dir, run_dir / "rec.jsonl")
+    records(run_dir / "rec.jsonl", [1.0, 0.0, 1.0])
+    first = rep.progress()                                    # step 0: every rollout so far is the pre-update batch
+    assert first["step"] == 0 and first["steps"][0]["rollouts"] == 3 and first["steps"][0]["desktops_provisioned"] == 128
+    checkpoint(run_dir, 1)
+    later = rep.progress()                                    # step 1 just reached: none of its own yet
+    assert later["step"] == 1 and later["steps"][0]["rollouts"] == 0 and later["rollouts_total"] == 3

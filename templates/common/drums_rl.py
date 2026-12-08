@@ -499,6 +499,7 @@ class Reporter:
         self.console_token = os.environ.get("DRUMS_CONSOLE_TOKEN") or self.token
         self.cfg, self.run_dir, self.record, self.every_s = cfg, run_dir, record, every_s
         self.id: str | None = None
+        self._step_base: dict[int, int] = {}
         self.checkpoints_sent: set[int] = set()
         self._tries: dict[int, int] = {}
         self._stop = threading.Event()
@@ -517,8 +518,12 @@ class Reporter:
         rows = read_records(self.record) if self.record.exists() else []
         rewards = [float(r["reward"]) for r in rows[-256:] if r.get("reward") is not None]
         out = {"step": (step_number(last) or 0) if last else 0, "rollouts_total": len(rows)}
+        # rollouts scored since this step's checkpoint (or the start): the first report that sees a step remembers the
+        # total, so a step's row counts its own attempts
+        since = self._step_base.setdefault(out["step"], len(rows) if self._step_base else 0)
         if rewards:
-            out["steps"] = [{"step": out["step"], "reward_mean": sum(rewards) / len(rewards)}]
+            out["steps"] = [{"step": out["step"], "reward_mean": sum(rewards) / len(rewards), "rollouts": len(rows) - since,
+                             "desktops_provisioned": int(self.cfg["tasks"]["desktops"])}]
         return out
 
     def artifact_uri(self, step_dir: Path) -> str:
@@ -568,8 +573,19 @@ class Reporter:
         self.id = (opened or {}).get("id")
         if self.id:
             print(f"[drums_rl] reporting to Drums as trainer run {self.id}", flush=True)
+            self._tag_desktops((opened or {}).get("label"))
             threading.Thread(target=self._loop, daemon=True).start()
         return self
+
+    def _tag_desktops(self, label: str | None) -> None:
+        """The desktops prime-rl's env workers create belong to this run: they are child processes, so they learn the run
+        from the environment (drums_verifiers.sdk sends X-Drums-Run-Id / X-Drums-Run-Label on every create). Only when
+        the desktops come from the gateway the run was opened on; a run reported elsewhere says nothing about them."""
+        desktops = (os.environ.get("DRUMS_URL") or "").rstrip("/")
+        if desktops and desktops == self.url:
+            os.environ["DRUMS_RUN_ID"] = self.id or ""
+            if label:
+                os.environ["DRUMS_RUN_LABEL"] = str(label)[:120]
 
     def _loop(self) -> None:
         while not self._stop.wait(self.every_s):
@@ -584,6 +600,9 @@ class Reporter:
 
     def __exit__(self, *exc):
         self._stop.set()
+        if self.id and os.environ.get("DRUMS_RUN_ID") == self.id:
+            os.environ.pop("DRUMS_RUN_ID", None)
+            os.environ.pop("DRUMS_RUN_LABEL", None)
         return False
 
 

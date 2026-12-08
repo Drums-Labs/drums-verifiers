@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A reported run's desktops carry the run.** Once `train` has opened its gateway run, it puts `DRUMS_RUN_ID` and
+  `DRUMS_RUN_LABEL` in the environment prime-rl's env workers inherit, and `drums_verifiers.sdk` sends them as
+  `X-Drums-Run-Id` / `X-Drums-Run-Label` on every desktop create (drums-sdk 0.3.0 and 0.4.0). The gateway then
+  labels those desktops with the run, so the console run page counts them. Before this, a run's desktops were created
+  without either header, and the page showed none. Only when the desktops come from the gateway the run was opened on.
 - **Checkpoints reach the Drums console, and a checkpoint can be served.**
   - With `[drums] console_api`, `train` reports every complete checkpoint to the console run: its step, the mean
     reward, and `modal://<runs volume>/...` or `file://<host>/...`. Each step is reported once; a refused report is
