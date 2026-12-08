@@ -25,10 +25,10 @@ import sys
 from . import GENERATOR_VERSION
 from .core import VERIFIER, build_task, canonical, rng_for
 from .upload import bundled_sources, name_by_hash
-from .families import apps, calc, d1, files, hidden, medium, multi, recovery, workflow, writer
+from .families import apps, calc, d1, files, hard, hidden, medium, multi, recovery, workflow, writer
 
 ALL = {}
-for mod in (calc, writer, files, apps, multi, d1, medium, workflow, hidden, recovery):
+for mod in (calc, writer, files, apps, multi, d1, medium, workflow, hidden, recovery, hard):
     ALL.update(mod.FAMILIES)
 
 
