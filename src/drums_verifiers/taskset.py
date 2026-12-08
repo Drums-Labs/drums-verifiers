@@ -39,6 +39,7 @@ from pydantic import Field
 
 import verifiers.v1 as vf
 
+from .episodes import FrameRecorder
 from . import actions as A
 from . import scalecua as S
 from . import sdk
@@ -72,6 +73,9 @@ class DrumsTaskData(vf.TaskData):
     """The agent's max_turns, copied by DrumsEnv: the response that would be the last allowed turn may not run actions."""
     drums_transcript: bool = True
     """Copied from DrumsEnvConfig.transcript: the tool server records each tool call when True."""
+    drums_frames: str | None = None
+    """Set by DrumsEnv on a rollout sampled for episode videos (episodes.py): the directory the tool server writes the
+    rollout's frames under. None: nothing is recorded."""
 
 
 class DrumsTaskConfig(vf.TaskConfig):
@@ -364,8 +368,11 @@ class DrumsEnv(vf.Env[DrumsEnvConfig]):
         obs = (tools.obs_width, tools.obs_height)
         png = await asyncio.to_thread(env.screenshot)
         steps0 = await asyncio.to_thread(step_count, env)
+        rec = FrameRecorder.for_env(env.id, getattr(env, "record", None), task.data.osworld)
+        if rec is not None:
+            await asyncio.to_thread(rec.write_frame, png, None)
         child = task.with_data(drums_steps=steps0, drums_turn_cap=self.config.agent.max_turns,
-            drums_transcript=self.config.transcript,
+            drums_transcript=self.config.transcript, drums_frames=str(rec.root) if rec else None,
             prompt=_first_message(task.data.osworld.get("instruction", ""), png, obs, tools.style),
             system_prompt=(S.build_system_prompt() if tools.style == "scalecua" else
                            (HYBRID_PROMPT if tools.style == "hybrid" else SYSTEM_PROMPT).format(w=obs[0], h=obs[1])),
@@ -386,6 +393,10 @@ class DrumsEnv(vf.Env[DrumsEnvConfig]):
                       "dropped": trace.dropped, "ok": trace.ok, "errors": [e.type + ": " + e.message[:300] for e in trace.errors],
                       "turns": trace.num_turns, "actions": d.get("actions"), "stop": trace.stop_condition,
                       "agent_s": round(time.time() - t0, 3), **extra})
+        if rec is not None:
+            reward = trace.reward if (trace.ok and not trace.is_dropped) else None
+            await asyncio.to_thread(rec.finish, {"episode_id": episode_id, "task": task.data.osworld.get("id"), "reward": reward,
+                                                 "valid": d.get("valid"), "turns": trace.num_turns})
 
     async def run(self, task: DrumsTask, agents) -> None:
         c = self._client()

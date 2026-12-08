@@ -22,6 +22,7 @@ from mcp.server.mcpserver import Image
 from pydantic import Field
 
 from . import actions as A
+from .episodes import FrameRecorder
 from . import scalecua as S
 from . import sdk
 
@@ -111,6 +112,9 @@ class DesktopToolset(vf.Toolset[ComputerConfig, DrumsState]):
     async def setup_task(self, task) -> None:
         self.transcript_on = bool(getattr(task, "drums_transcript", True))
         self.env_id = getattr(task, "drums_env_id", None)
+        frames = getattr(task, "drums_frames", None)
+        # DrumsEnv chose this rollout for episode videos and passed where its frames go (sampling already decided)
+        self.frames = FrameRecorder.for_env(self.env_id, root=frames, rate=1.0) if frames else None
         self.env = None
         self.screen = None
         if not self.env_id:
@@ -164,6 +168,8 @@ class DesktopToolset(vf.Toolset[ComputerConfig, DrumsState]):
         st.action_s += dt
         if code is not None:
             st.actions += 1
+        if getattr(self, "frames", None) is not None:
+            await asyncio.to_thread(self.frames.write_frame, png, {"type": describe[:200]})
         return [ok_text or f"{describe}: done.", Image(data=A.observation(png, self.obs), format="png")]
 
     def _invalid(self, e: Exception):
