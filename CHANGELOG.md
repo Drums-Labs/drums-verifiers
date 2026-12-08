@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **The trainer stops when Drums ends the run.** Run bef5b925 (2026-12-08) reached its console USD cap at 15:46:52Z.
+  Drums cancelled it and refused new desktops with 403 `budget_exceeded`. The trainer then retried refused episodes
+  on 8 x H200 for 1 h 48 min, about $86 spent for nothing, and logged the failures only as WARNING. Now:
+  - `DrumsEnv` stops asking for desktops at the first create refused with `budget_exceeded`,
+    `workspace_budget_exceeded`, `credits_required` (any 402), `run_cancelled` or `run_stopped`. It also stops after
+    `refused_creates_max` (8) creates in a row refused with any other 4xx. It logs the refusal at ERROR and writes it
+    to `$DRUMS_STOP_FILE`. Record rows carry `refused: {status, code}`.
+  - `drums_rl.py train` watches for these signals:
+    - the stop file;
+    - the record, which also catches images older than this change;
+    - the console run's status (`GET .../training-runs/<id>/status`, or the run itself on an older console);
+    - a gateway heartbeat refused because the run ended.
+
+    At the first signal it waits for a checkpoint being written, stops prime-rl, and logs at ERROR. It then closes the
+    trainer run with the reason and exits normally, so Modal does not retry and the GPUs are released. A retry or a
+    launch of a run whose console run has ended does not start.
+  - New keys: `[drums] refused_creates_max`, `[run] stop_grace_s`, `stop_watch_s`, `console_poll_s`.
+
 - **A create the gateway refused before starting anything is asked again.** When the gateway's control-plane database
   does not answer, `POST /v1/slots` gets 503 with `details.started: false` ("no desktop was started; safe to retry").
   `DrumsEnv` now waits and asks again, for up to the new `unavailable_wait_s` (120 s by default):

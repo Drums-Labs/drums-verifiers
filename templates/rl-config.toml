@@ -36,6 +36,10 @@ modal_secret = "drums"
 # worst of each step's sample are shown on the run page. The run page can turn it off; so can this switch.
 # episode_videos = true
 # episode_sample = 0.06              # share of rollouts whose frames are kept until their step is reported
+# Stop signals: the train command ends the run cleanly (no retry, GPUs released) when Drums refuses a desktop with
+# budget_exceeded, workspace_budget_exceeded, credits_required or a run_cancelled/run_stopped code, when the console
+# run is no longer running, or when this many desktop creates in a row are refused with any other 4xx.
+# refused_creates_max = 8
 
 [tasks]
 # A drums_tasks.split output (or any directory with a tasks.jsonl), copied to the runs volume by `prepare`.
@@ -50,11 +54,17 @@ seed = 20261116
 max_steps = 64                       # a ceiling; the budget below usually ends the run first
 ckpt_interval = 1                    # a full checkpoint every N steps (27B: about 333 GB and 7 min each on Modal)
 recipe = "common/prime-rl-drums.toml"  # the prime-rl TOML template, relative to this file
+# On a stop signal (see [drums]): wait up to this long for a checkpoint being written, then stop prime-rl.
+# stop_grace_s = 180
+# stop_watch_s = 5                   # how often the stop file and the desktop record are read
+# console_poll_s = 30                # how often the console run's status is read
 
 [budget]
-# The train function stops itself (and does not retry) when the GPU spend of everything launched with this config
-# (scan, smoke, train, evaluations) reaches `usd`, or the train function's own wall clock reaches `hours`.
-# 0 turns a limit off. The ledger is <runs>/spend.jsonl; `spend` prints it.
+# The GPU limit, enforced by this trainer on your compute (Drums never sees your GPUs). The train function stops itself
+# (and does not retry) when the GPU spend of everything launched with this config (scan, smoke, train, evaluations)
+# reaches `usd`, or the train function's own wall clock reaches `hours`. 0 turns a limit off. The ledger is
+# <runs>/spend.jsonl; `spend` prints it. The console run's Drums desktops limit is separate: Drums enforces it on the
+# run's desktops, and the train command stops when Drums refuses a desktop for it (see [drums]).
 usd = 500
 hours = 8
 

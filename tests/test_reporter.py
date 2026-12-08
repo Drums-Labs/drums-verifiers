@@ -198,7 +198,7 @@ def test_cmd_train_closes_with_the_budget_reason(env, gateway, monkeypatch):
     _train_env(env, monkeypatch, gateway)
     c = config()
 
-    def fake_train(cfg, a, run_dir, p):
+    def fake_train(cfg, a, run_dir, p, rep=None):
         run_dir.mkdir(parents=True, exist_ok=True)
         (run_dir / "STOPPED").write_text(json.dumps({"reason": "time budget reached: 2.00 of 2.00 h of train"}) + "\n")
         return 0
@@ -211,7 +211,7 @@ def test_cmd_train_closes_with_the_budget_reason(env, gateway, monkeypatch):
 def test_cmd_train_leaves_the_run_open_on_a_crash_so_the_retry_continues_it(env, gateway, monkeypatch):
     _train_env(env, monkeypatch, gateway)
 
-    def crash(cfg, a, run_dir, p):
+    def crash(cfg, a, run_dir, p, rep=None):
         raise SystemExit("rl exited 1")
     monkeypatch.setattr(R, "_train", crash)
     with pytest.raises(SystemExit):
