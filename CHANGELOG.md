@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **A create the gateway refused before starting anything is asked again.** When the gateway's control-plane database
+  does not answer, `POST /v1/slots` gets 503 with `details.started: false` ("no desktop was started; safe to retry").
+  `DrumsEnv` now waits and asks again, for up to the new `unavailable_wait_s` (120 s by default):
+  - the backoff is 2 s doubling to 30 s, and never shorter than the reply's Retry-After;
+  - each wait is recorded in `admission_waits` with reason `unavailable`.
+
+  A 503 that may have started a desktop, or a create with no reply at all, still fails the episode as before. Run
+  0da0cf55 lost 36 step-2 episodes to five such seconds on 2026-12-08.
+
 - **The budget counts what Modal bills.** Run 0da0cf55's meter put the train container at about 39.9 USD/h; Modal
   billed about 46.7. There were two reasons. The H200 rate had risen from 4.54 to 4.99. Memory is billed as the larger
   of the request and the use, and the run used about 650 GiB against 256 requested. The fix:

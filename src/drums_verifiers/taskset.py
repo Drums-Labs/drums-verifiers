@@ -231,6 +231,11 @@ class DrumsEnvConfig(vf.EnvConfig):
     """drumsd refuses a create or fork with HTTP 429 (`drums.Overloaded`) when the host is near its memory floor; nothing was
     started, so the episode waits and asks again (backoff 2 s doubling to 30 s) for up to this many seconds before it fails.
     Every wait is recorded (`admission_waits`)."""
+    unavailable_wait_s: float = Field(120.0, ge=0)
+    """A create or fork the gateway answers with 503 and `details.started: false` (its control-plane database did not
+    answer, so no desktop was started) is asked again, with the same backoff and at least the reply's Retry-After, for
+    up to this many seconds. A 503 that may have started a desktop (`started: "unknown"`) is never retried here.
+    Every wait is recorded in `admission_waits` with reason `unavailable`."""
 
 
 def turn_tokens(trace) -> list[dict]:
@@ -260,15 +265,34 @@ def _first_message(instruction: str, png: bytes, obs, style: str = "drums") -> l
     ])]
 
 
+def _details(e) -> dict:
+    body = getattr(e, "body", None)
+    d = body.get("details") if isinstance(body, dict) else None
+    return d if isinstance(d, dict) else {}
+
+
+def nothing_started(e) -> bool:
+    """A 503 whose body says no desktop was started (`details.started` is false): the gateway's answer when its
+    control-plane database did not answer a create. Anything else (no reply, a desktop that may exist) is not safe."""
+    return getattr(e, "status", None) == 503 and _details(e).get("started") is False
+
+
+def upstream_of(e) -> str | None:
+    up = _details(e).get("upstream")
+    return up.get("service") if isinstance(up, dict) else None
+
+
 class DrumsEnv(vf.Env[DrumsEnvConfig]):
     def _client(self):
         tc = self.taskset.config
         return sdk.client(tc.url, tc.token_file)
 
     async def _admitted(self, fn, *args, waits: list):
-        """fn(*args) in a thread, asked again while drumsd answers 429 Overloaded (nothing started), up to admission_wait_s."""
+        """fn(*args) in a thread, asked again while nothing was started: drumsd answers 429 Overloaded (up to
+        admission_wait_s), or the gateway answers 503 with `details.started: false` (up to unavailable_wait_s)."""
         import drums
         overloaded = getattr(drums, "Overloaded", None) or type("NoOverloadedInThisSDK", (Exception,), {})  # SDK < 0.2.3
+        unavailable = getattr(drums, "DaemonUnavailable", None) or type("NoDaemonUnavailableInThisSDK", (Exception,), {})
         t0, delay = time.monotonic(), 2.0
         while True:
             try:
@@ -278,8 +302,18 @@ class DrumsEnv(vf.Env[DrumsEnvConfig]):
                     raise
                 waits.append({"op": getattr(fn, "__name__", "?"), "reason": getattr(e, "reason", None), "wait_s": delay,
                               "admission": getattr(e, "admission", None), "t": round(time.time(), 3)})
-                await asyncio.sleep(delay)
-                delay = min(30.0, delay * 2)
+                wait = delay
+            except unavailable as e:
+                if not nothing_started(e):
+                    raise
+                ra = getattr(e, "retry_after", None)
+                wait = max(delay, float(ra)) if isinstance(ra, (int, float)) else delay
+                if time.monotonic() - t0 + wait > self.config.unavailable_wait_s:
+                    raise
+                waits.append({"op": getattr(fn, "__name__", "?"), "reason": "unavailable", "wait_s": wait,
+                              "upstream": upstream_of(e), "t": round(time.time(), 3)})
+            await asyncio.sleep(wait)
+            delay = min(30.0, delay * 2)
 
     async def _cleanup(self, what: str, fn, episode_id: str, task_id) -> None:
         """Close an env or delete a fork state. A DELETE is not retried by the SDK, so a drumsd restart at that moment
