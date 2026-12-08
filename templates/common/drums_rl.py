@@ -478,17 +478,54 @@ def http_json(method: str, url: str, token: str, body: dict | None, key: str | N
         return 0, None
 
 
+# prime-rl's file monitor: one JSON object per line; the rows with a `step` are its per-step training figures
+TRAINER_METRICS = Path("monitors") / "file" / "metrics.jsonl"
+
+
+def trainer_steps(run_dir: Path) -> dict[int, dict]:
+    """prime-rl's own figures for each step it trained, from its file monitor (run_dir/monitors/file/metrics.jsonl):
+    reward_mean is the mean reward of every episode scored for the step (train/agg/all), the number that shows what
+    the policy does; prime-rl's step line prints the trained batch's mean instead (train/agg/effective: only groups
+    with a reward signal, near 0.5 by construction), kept here as reward_mean_trained. zero_advantage_share is the
+    share of the step's episodes dropped for having no signal (rollout/no_signal over rollout/attempts). A line still
+    being written is skipped; a missing file is {}."""
+    path = run_dir / TRAINER_METRICS
+    out: dict[int, dict] = {}
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        step, mean = r.get("step"), r.get("train/agg/all/agent/reward/mean")
+        if not isinstance(step, int) or not isinstance(mean, (int, float)):
+            continue
+        attempts, no_signal = r.get("rollout/attempts"), r.get("rollout/no_signal")
+        row = {"reward_mean": float(mean)}
+        if isinstance(r.get("train/agg/effective/agent/reward/mean"), (int, float)):
+            row["reward_mean_trained"] = float(r["train/agg/effective/agent/reward/mean"])
+        if isinstance(attempts, (int, float)) and attempts > 0:
+            row["rollouts"] = int(attempts)
+            if isinstance(no_signal, (int, float)):
+                row["zero_advantage_share"] = min(1.0, max(0.0, float(no_signal) / float(attempts)))
+        out[step] = row
+    return out
+
+
 class Reporter:
     """Opens a gateway trainer run linked to the console training run, heartbeats the last complete checkpoint's step
-    and the mean reward of the newest scored traces once a minute, and closes it when the train command ends cleanly.
+    and prime-rl's own per-step figures (trainer_steps; before the first step, the newest scored traces) once a minute, and closes it when the train command ends cleanly.
     A crash does not close it: the retry opens with the same Idempotency-Key, gets the same run back and goes on; a
     trainer that never comes back is marked lost by the gateway. Off when there is no training_run_id. The URL and key
     are DRUMS_REPORT_URL / DRUMS_REPORT_TOKEN (default DRUMS_URL / DRUMS_TOKEN: a Drums gateway URL and API key); a
     reporting failure is printed and never stops training.
 
     With `[drums] console_api` (the console writes it: https://<console>/api/w/<workspace>/projects/<project>), every
-    complete checkpoint is also reported to the console run (POST .../training-runs/<id>/checkpoints: its step, the
-    mean reward then, and where the weights are), so it can be deployed. The key needs training:write
+    complete checkpoint is also reported to the console run (POST .../training-runs/<id>/checkpoints: its step, that
+    step's mean reward over all its episodes as prime-rl logged it, and where the weights are), so it can be deployed. The key needs training:write
     (DRUMS_CONSOLE_TOKEN, default the report token)."""
 
     def __init__(self, cfg: dict, run_dir: Path, record: Path, every_s: float = 60.0):
@@ -500,6 +537,7 @@ class Reporter:
         self.cfg, self.run_dir, self.record, self.every_s = cfg, run_dir, record, every_s
         self.id: str | None = None
         self._step_base: dict[int, int] = {}
+        self.steps_sent: set[int] = set()       # trainer steps the gateway has (each is sent once: a re-send resets its time)
         self.checkpoints_sent: set[int] = set()
         self._tries: dict[int, int] = {}
         self._stop = threading.Event()
@@ -514,10 +552,26 @@ class Reporter:
         return None
 
     def progress(self) -> dict:
+        """The heartbeat. With prime-rl's per-step figures (trainer_steps), every trained step not sent yet, and the
+        newest one as the run's last reward and zero-advantage share. Before the first step (or without the file
+        monitor), one row for the current step: the mean reward of the newest scored traces, which mixes steps."""
         last = latest_complete(self.run_dir)
         rows = read_records(self.record) if self.record.exists() else []
-        rewards = [float(r["reward"]) for r in rows[-256:] if r.get("reward") is not None]
         out = {"step": (step_number(last) or 0) if last else 0, "rollouts_total": len(rows)}
+        trained = trainer_steps(self.run_dir)
+        if trained:
+            newest = trained[max(trained)]
+            out["last_reward_mean"] = newest["reward_mean"]
+            if "zero_advantage_share" in newest:
+                out["last_zero_advantage_share"] = newest["zero_advantage_share"]
+            desktops = int(self.cfg["tasks"]["desktops"])
+            out["steps"] = [{"step": n, "desktops_provisioned": desktops,
+                             **{k: v for k, v in trained[n].items() if k in ("reward_mean", "zero_advantage_share", "rollouts")}}
+                            for n in sorted(trained) if n not in self.steps_sent]
+            if not out["steps"]:
+                del out["steps"]
+            return out
+        rewards = [float(r["reward"]) for r in rows[-256:] if r.get("reward") is not None]
         # rollouts scored since this step's checkpoint (or the start): the first report that sees a step remembers the
         # total, so a step's row counts its own attempts
         since = self._step_base.setdefault(out["step"], len(rows) if self._step_base else 0)
@@ -525,6 +579,17 @@ class Reporter:
             out["steps"] = [{"step": out["step"], "reward_mean": sum(rewards) / len(rewards), "rollouts": len(rows) - since,
                              "desktops_provisioned": int(self.cfg["tasks"]["desktops"])}]
         return out
+
+    def _recent_reward_mean(self) -> float | None:
+        rows = read_records(self.record) if self.record.exists() else []
+        rewards = [float(r["reward"]) for r in rows[-256:] if r.get("reward") is not None]
+        return sum(rewards) / len(rewards) if rewards else None
+
+    def _send(self, method: str, path: str, body: dict) -> None:
+        """A heartbeat or the close. prime-rl's steps in it count as sent once the gateway took them."""
+        if self._call(method, path, body) is not None:
+            trained = trainer_steps(self.run_dir)
+            self.steps_sent.update(s["step"] for s in body.get("steps") or [] if s["step"] in trained)
 
     def artifact_uri(self, step_dir: Path) -> str:
         """Where a checkpoint is, as the customer reaches it: modal://<runs volume>/<path> on Modal, else
@@ -543,11 +608,14 @@ class Reporter:
         with self._lock:
             ckpt = self.run_dir / "checkpoints"
             steps = sorted((step_number(p), p) for p in ckpt.glob("step_*") if step_number(p) is not None) if ckpt.is_dir() else []
-            mean = (self.progress().get("steps") or [{}])[0].get("reward_mean")
+            trained = trainer_steps(self.run_dir)
+            recent = None if trained else self._recent_reward_mean()
             sent = []
             for n, p in steps:
                 if n in self.checkpoints_sent or not complete(p):
                     continue
+                # the step's own mean reward from prime-rl; without its file monitor, the newest traces' mean
+                mean = trained[n]["reward_mean"] if n in trained else recent
                 body = {"step": n, "artifact_uri": self.artifact_uri(p), "metrics": {} if mean is None else {"reward_mean": mean}}
                 code, _ = http_json("POST", f"{self.console}/training-runs/{self.run_id}/checkpoints", self.console_token, body)
                 tries = self._tries[n] = self._tries.get(n, 0) + 1
@@ -589,14 +657,14 @@ class Reporter:
 
     def _loop(self) -> None:
         while not self._stop.wait(self.every_s):
-            self._call("PATCH", f"/v1/runs/{self.id}", self.progress())
+            self._send("PATCH", f"/v1/runs/{self.id}", self.progress())
             self.report_checkpoints()
 
     def close(self, status: str, reason: str) -> None:
         self._stop.set()
         if self.id:
             self.report_checkpoints()               # the last checkpoint, before the console run ends
-            self._call("POST", f"/v1/runs/{self.id}/close", {**self.progress(), "status": status, "reason": reason[:500]})
+            self._send("POST", f"/v1/runs/{self.id}/close", {**self.progress(), "status": status, "reason": reason[:500]})
 
     def __exit__(self, *exc):
         self._stop.set()
