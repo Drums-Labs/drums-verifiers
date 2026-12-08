@@ -115,9 +115,17 @@ def smoke() -> None:
     _runner("smoke")
 
 
+def train_timeout_s(cfg: dict) -> int:
+    """Modal's own stop for one train attempt: [budget] hours plus 30 min for the last checkpoint, at most Modal's 24 h.
+    The ledger's budget stop comes first; this ends an attempt whose runner hangs and never reads the ledger again."""
+    hours = float(cfg.get("budget", {}).get("hours") or 0)
+    return int(min(24.0, hours + 0.5) * 3600) if hours > 0 else 24 * 3600
+
+
 # Retries: a preempted container is restarted by Modal with the same input; drums_rl then resumes from the newest
 # COMPLETE checkpoint (partial step dirs are moved aside first). A budget stop returns normally, so it is not retried.
-@app.function(gpu=G["modal"], timeout=24 * 3600, retries=modal.Retries(max_retries=2, initial_delay=60.0), **_GPU_KW)
+@app.function(gpu=G["modal"], timeout=train_timeout_s(CFG), retries=modal.Retries(max_retries=2, initial_delay=60.0),
+              **_GPU_KW)
 def train(extra: str = "") -> None:
     _mark_started("train")
     _runner("train", *(["--", *extra.split()] if extra else []))
