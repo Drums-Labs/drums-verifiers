@@ -2,7 +2,7 @@
 
 This is the rubric we hold every task family in `src/drums_tasks/families/` to, the audit of the 40 families that
 existed before this change (37 written before D1 plus the three D1 templates), and the 11 families added to fill the
-gaps the audit found. The D2 pool built from it is in [d2-pool.md](d2-pool.md). How to write a family is in
+gaps the audit found. How to write a family is in
 [CONTRIBUTING.md](../CONTRIBUTING.md); this page is about which families are worth training on.
 
 Sources. Claims from the literature cite a page we opened for this document. Everything marked **D1** is our own
@@ -78,7 +78,7 @@ Two rules about the data:
   family states its app (`app`, `open_cmd`); a crash of that app makes the episode invalid (not scored, not trained
   on), never a 0.
 
-### What the check kinds verify, and what they do not (A-15)
+### What the check kinds verify, and what they do not
 
 The lab verifier `drums_t6.py` is unchanged by this work (W6 is moving checkers into a sandbox and may add kinds).
 Kinds and their blind spots, which every family design must work around:
@@ -89,7 +89,7 @@ Kinds and their blind spots, which every family design must work around:
 | `xlsx_cells`, `xlsx_table` | cell values (numbers within `tol`, strings stripped); a table trims trailing empty rows and columns | formulas versus typed values, formatting, hidden rows, other sheets |
 | `xlsx_sheetnames` | the sheet names in order | sheet contents |
 | `docx_paragraphs` | the non-empty paragraph texts in order | styles (a heading retyped as body text passes), empty paragraphs |
-| `docx_bold` | the paragraphs and the concatenated bold text | italic, highlight, other character styles (A-15) |
+| `docx_bold` | the paragraphs and the concatenated bold text | italic, highlight, other character styles |
 | `pptx_titles` | the slide titles in order | slide bodies |
 | `csv_table`, `text_file`, `zip_members`, `pdf_text` | as named | file encodings beyond UTF-8 |
 
@@ -105,7 +105,7 @@ Grade: **A** meets every offline criterion (1 to 4, 7); **B** one gap; **C** two
 proven on Drums: Chrome and VS Code have no checkpoint-compatibility evidence and GIMP is not in today's supported set).
 The band (5) is unmeasured for every family except the D1 three.
 
-Verdict: **keep** (in the D2 candidate set), **fix** (out of D2 until a change that alters the task bytes, not done
+Verdict: **keep** (a candidate for training pools), **fix** (out of every pool until a change that alters the task bytes, not done
 here), **drop** (not worth training on), **park** (stays in the code for later, out of every pool).
 
 | family | app | tier | checker | NM | params | overlap after fix | D1 / C1 evidence | grade | verdict |
@@ -148,8 +148,8 @@ here), **drop** (not worth training on), **park** (stays in the code for later, 
 | vscode_fix_function | vscode | short | python_tests | 2 | lossy | 32 params | | P | park |
 | vscode_rename_symbol | vscode | short | python_tests | 2 | lossy | 11 params | | P | park |
 | d1_files_collect | files | short to medium (13 actions median at step 0) | files_state | 4 | lossless | 0 | D1: 0.629 pooled, 27/64 mixed; trained to 1.0 on held-out (+0.458); saturated by step 5 | A | keep (mid band; more variants than D1) |
-| d1_calc_aggregate | calc | short | xlsx_cells, table pinned | 4 | lossless | 1 instruction at 611162; 0 at 611163 | D1: 0.008, 1/64 mixed (floor at 15 turns) | A | keep (hard tier; rescan at the D2 turn cap) |
-| d1_writer_style | writer | short to medium | all(docx_bold, files_state) | 4 | lossless | 0 | D1: 0/64, every episode at the 15-turn cap | A | keep (hard tier; rescan at the D2 turn cap) |
+| d1_calc_aggregate | calc | short | xlsx_cells, table pinned | 4 | lossless | 1 instruction at 611162; 0 at 611163 | D1: 0.008, 1/64 mixed (floor at 15 turns) | A | keep (hard tier; rescan at a longer turn cap) |
+| d1_writer_style | writer | short to medium | all(docx_bold, files_state) | 4 | lossless | 0 | D1: 0/64, every episode at the 15-turn cap | A | keep (hard tier; rescan at a longer turn cap) |
 
 **Headline: 21 keep, 5 fix, 3 drop, 11 park.** All 37 pre-D1 families had lossy params; the 26 on apps Drums runs
 today now record every drawn parameter (the 11 parked ones were left as they are), and 8 families got a third near
@@ -168,8 +168,8 @@ instruction space too small to hold out. Section 3 fills those gaps.
 
 All are in the factory with an oracle, at least three near misses, lossless params, 96 variants at scale 1, and offline
 tests (`tests/test_library.py`: oracle 1.0, every near miss 0.0 and a no-op 0.0 under both checkers; zero overlap at
-611161/611162, and at the D2 seeds 611171/611172 by the check in d2-pool.md; the office oracles also through a real `soffice` when installed). They use existing check kinds only.
-None has run on a live desktop yet: `drums_tasks.validate` must accept every variant before a freeze (d2-pool.md).
+611161/611162; the office oracles also through a real `soffice` when installed). They use existing check kinds only.
+None has run on a live desktop yet: `drums_tasks.validate` must accept every variant before a freeze.
 
 | family | tier | skills | the task | near misses (each scores 0) | other probes to run live |
 |---|---|---|---|---|---|

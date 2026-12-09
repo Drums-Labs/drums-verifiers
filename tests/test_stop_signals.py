@@ -1,5 +1,5 @@
-"""Stop signals (run bef5b925, 2026-12-08): the console run reached its USD cap at 15:46:52Z, Drums cancelled it and
-refused new desktops with 403 budget_exceeded, and the trainer kept 8 x H200 busy retrying episodes for 1 h 48 min.
+"""Stop signals: when a console run reached its USD cap, Drums cancelled it and refused new desktops with 403
+budget_exceeded, and the trainer kept its GPUs busy retrying episodes for almost two hours.
 
 The train command now treats those signals as the end of the run: a desktop create refused with a stop code, a console
 run that is no longer running, a gateway heartbeat refused because the run has ended, and (the circuit breaker) N
@@ -30,7 +30,7 @@ spec.loader.exec_module(R)
 
 RUN_ID = "0f6c3a52-8d1e-4b7a-9c2d-1e2f3a4b5c6d"
 TOKEN = "drums_sk_test_never_printed"
-STEP_S = 30.0          # one optimizer step of the fake trainer; a real one on run 2 took 14 to 34 minutes
+STEP_S = 30.0          # one optimizer step of the fake trainer; a real one takes many minutes
 
 
 class Drums:

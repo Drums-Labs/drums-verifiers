@@ -1,5 +1,5 @@
-"""A stopped trainer closes its desktops (run 3, 2026-12-08: an attempt hard-stopped at 01:20Z left 32 desktops leased,
-about 22 minutes of their idle lease to go, until they were deleted by hand).
+"""A stopped trainer closes its desktops (a hard-stopped attempt once left its desktops leased until they were
+deleted by hand).
 
 - DrumsEnv writes every desktop it opens and closes to $DRUMS_DESKTOPS_FILE (taskset.Ledger).
 - The train command deletes what is still open whenever it stops: a clean end or stop signal, and SIGTERM (`modal app

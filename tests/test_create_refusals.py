@@ -1,4 +1,4 @@
-"""DrumsEnv's stop signals (run bef5b925, 2026-12-08): a desktop create refused with 403 budget_exceeded (or another
+"""DrumsEnv's stop signals: a desktop create refused with 403 budget_exceeded (or another
 stop code, or 402) stops the process from asking for desktops at the first refusal; any other 4xx does after
 `refused_creates_max` in a row. The refusal is logged at ERROR, written to $DRUMS_STOP_FILE for drums_rl.py, kept in
 the record row as `refused`, and every later episode fails at once without calling the gateway."""

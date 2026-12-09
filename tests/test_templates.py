@@ -307,7 +307,7 @@ def test_the_meter_counts_modals_rates_from_launch_over_stale_config_prices(env)
 
 
 def test_the_meter_bills_memory_as_modal_does(env, monkeypatch):
-    """Run 0da0cf55 asked for 256 GiB and Modal billed about 657: the larger of the request and the use."""
+    """Modal bills memory as the larger of the request and the use."""
     tmp, *_ = env
     monkeypatch.setattr(R, "gpu_info", lambda: ("NVIDIA H200", 8))
     c = cfg()

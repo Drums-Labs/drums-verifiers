@@ -83,7 +83,7 @@ B200 = 7.49
 cpu_core_hour = 0.0473
 memory_gib_hour = 0.008
 # Modal bills memory as the larger of the request and what the container uses. The meter reads the container's use;
-# where it cannot, it counts the request times this (run 0da0cf55 on 8 x H200 used about 2.6 x its 256 GiB).
+# where it cannot, it counts the request times this (one of our runs used about 2.6 x its request).
 memory_margin = 3.0
 # gpu-box: what the whole machine costs you per hour (0 = only the hours limit applies).
 box_usd_per_hour = 0
@@ -94,7 +94,7 @@ box_usd_per_hour = 0
 prime_rl_commit = "167d4c3bf1cf9d4444cf1b508f3bc2f231f272dc"
 # drums-verifiers for the image. The recipe's screenshot-window keys need 0.3.0 (proposed, not released yet), so the
 # image installs a pinned commit of this repository. Replace PIN_A_COMMIT with the full 40-character sha of the commit
-# you run (for D2: the merge commit of integrate/post-d1 on main). Once 0.3.0 is on PyPI, "drums-verifiers==0.3.0" works
+# you run. Once 0.3.0 is on PyPI, "drums-verifiers==0.3.0" works
 # too. `main` and the placeholder are refused by `run.sh build`, the Modal app and `check`, so a study never runs on
 # whatever main happens to be (set DRUMS_RL_ALLOW_UNPINNED=1 to try an unpinned build on purpose).
 drums_verifiers = "drums-verifiers @ git+https://github.com/Drums-Labs/drums-verifiers@PIN_A_COMMIT"

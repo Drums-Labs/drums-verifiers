@@ -1,11 +1,11 @@
 # prime-rl recipe for Drums desktops: full-parameter GRPO of a VLM on one 8-GPU node, every rollout one Drums desktop.
 #
-# VALIDATED ON D1 SETTINGS; THROUGHPUT SETTINGS TO BE VALIDATED ON D2.
-#   Validated: every key not marked [D2] is what D1 ran for 8 h on 8 x H200 / B200 with prime-rl 167d4c3 and
+# VALIDATED ON D1 SETTINGS; THROUGHPUT SETTINGS NOT YET VALIDATED ON GPUS.
+#   Validated: every key not marked [unvalidated] is what D1 ran for 8 h on 8 x H200 / B200 with prime-rl 167d4c3 and
 #   Qwen3.5-27B (6 optimizer steps; the run was stopped by its time budget). The loss is prime-rl's own: GRPO
 #   advantages with the IPO probability band (eps 0.3) and NO reference-KL term. prime-rl has no KL coefficient and
 #   no PPO ratio clip, so "KL 1e-4, clip 0.2 / 0.28" style settings from other trainers do not apply here.
-#   [D2]: the screenshot window and the higher in-flight floor below are the throughput levers from D1's vLLM log
+#   [unvalidated]: the screenshot window and the higher in-flight floor below are the throughput levers from D1's vLLM log
 #   (prefill about 20x decode, 64% prefix-cache hits, vLLM not saturated, 36 to 80 of 128 episodes in flight). They
 #   have unit tests, not a GPU run; they need drums-verifiers newer than 0.2.2. To run exactly D1's settings, replace
 #   the four env.agent.harness.screenshots_* / downscale lines with `env.agent.harness.images_to_keep = 5` and set
@@ -84,7 +84,7 @@ max_staleness = 8
 
 [orchestrator.concurrency]
 initial_inflight = "@MAX_INFLIGHT@"
-min_inflight = "@MIN_INFLIGHT@"     # [D2] D1 used 8 and the controller sat at 36 to 80 of 128; the floor is 3/4 of the desktops
+min_inflight = "@MIN_INFLIGHT@"     # [unvalidated] D1 used 8 and the controller sat at 36 to 80 of 128; the floor is 3/4 of the desktops
 max_inflight = "@MAX_INFLIGHT@"     # = desktops: one episode holds one desktop
 
 [orchestrator.renderer]
@@ -123,9 +123,9 @@ env.max_concurrent_agents = "@MAX_INFLIGHT@"
 env.admission_wait_s = 900.0
 env.record_path = "@RECORD_PATH@"               # one line per scored trace, with the action transcript
 env.agent.harness.id = "drums-chat"
-env.agent.harness.screenshots_full = 3          # [D2] D1: 5 full-size screenshots, window moved every turn
-env.agent.harness.screenshots_total = 6         # [D2]
-env.agent.harness.downscale = 0.5               # [D2] the 3 older ones at 640x360: about a quarter of the vision tokens
-env.agent.harness.screenshots_stride = 3        # [D2] 2 turns of 3 extend the previous request byte for byte
+env.agent.harness.screenshots_full = 3          # [unvalidated] D1: 5 full-size screenshots, window moved every turn
+env.agent.harness.screenshots_total = 6         # [unvalidated]
+env.agent.harness.downscale = 0.5               # [unvalidated] the 3 older ones at 640x360: about a quarter of the vision tokens
+env.agent.harness.screenshots_stride = 3        # [unvalidated] 2 turns of 3 extend the previous request byte for byte
 env.agent.runtime.type = "subprocess"
 env.agent.max_turns = 15

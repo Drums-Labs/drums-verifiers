@@ -428,7 +428,7 @@ def test_each_step_row_counts_its_own_rollouts(env):
 # ---- prime-rl's own per-step figures ----------------------------------------------------------------------------------
 
 def trainer_metrics(run_dir: Path, steps: dict, partial: bool = False) -> None:
-    """prime-rl's file monitor, as run 0da0cf55 wrote it: step rows among many rows without a step."""
+    """prime-rl's file monitor, as a real run wrote it: step rows among many rows without a step."""
     p = run_dir / "monitors" / "file" / "metrics.jsonl"
     p.parent.mkdir(parents=True, exist_ok=True)
     lines = [json.dumps({"concurrency/capacity": 32})]

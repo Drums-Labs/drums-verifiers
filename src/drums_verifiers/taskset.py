@@ -35,13 +35,12 @@ Stop signals: a desktop create or fork refused for good (403 `budget_exceeded` o
 `credits_required`, a run that was cancelled or stopped), or `refused_creates_max` creates in a row refused with any
 other 4xx, stops this process from asking for desktops: the refusal is logged at ERROR, written to $DRUMS_STOP_FILE
 (drums_rl.py's train command watches it and ends the run), and every later episode fails at once without calling the
-gateway. Waiting does not lift such a limit, so retrying only keeps the GPUs busy for nothing (run bef5b925,
-2026-12-08: 1 h 48 min of 8 x H200 after the run's cap was reached).
+gateway. Waiting does not lift such a limit, so retrying only keeps the GPUs busy for nothing.
 
 Desktops held: with $DRUMS_DESKTOPS_FILE set (drums_rl.py's train command sets it), every env this process creates is
 appended to that file as `{"op": "open", "id": ...}` and every env it closes as `{"op": "close", "id": ...}`. When the
 trainer stops, cleanly or on SIGTERM, it deletes what is still open, so a stopped trainer does not leave desktops
-running until their idle lease ends (run 3, 2026-12-08: 32 desktops of a hard-stopped attempt, deleted by hand)."""
+running until their idle lease ends."""
 from __future__ import annotations
 
 import asyncio
