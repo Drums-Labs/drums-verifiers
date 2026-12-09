@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **A stopped trainer closes its desktops.** The env workers write every desktop they open and close to
+  `<run>/drums-desktops.jsonl` (`$DRUMS_DESKTOPS_FILE`). The train command deletes the desktops still open whenever it
+  stops: a clean end, a stop signal, a crash, or SIGTERM or SIGINT. `modal app stop` and preemptions now reach the train
+  command as SIGTERM, where the Modal function used to SIGKILL it. On a signal, prime-rl gets 8 s, the desktops are
+  closed, and the trainer run stays open for a retry. A new attempt first closes what an earlier one left. For a
+  SIGKILL, the trainer run is opened with `release_after_s` (`[run] release_after_s`, default 120). The gateway can then
+  close the desktops of a trainer it has not heard from, and a small heartbeat goes every `release_after_s / 6`. A
+  retry whose trainer run was marked lost opens a new trainer run for the same console run. In run 3 (2026-12-08), 32
+  desktops of a hard-stopped attempt stayed leased for about 22 minutes, until they were deleted by hand.
 - **`[run] batch_size` and `[run] max_turns` in rl-config.toml.** The samples per step were fixed at 128 in
   `drums_rl.py`, and the turn limit lived only in the recipe (`env.agent.max_turns`), so the Drums console's run form
   (which can only say 15) and the trainer could disagree: run 3 (2026-12-08) showed 15 on the run page while its recipe

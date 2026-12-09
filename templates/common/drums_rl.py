@@ -408,24 +408,45 @@ def sh(cmd: list[str], check: bool = True, cwd: Path | None = None, offline: boo
     return rc
 
 
+class Interrupted(BaseException):
+    """SIGTERM or SIGINT reached the train command (`modal app stop`, a preemption, Ctrl-C)."""
+
+    def __init__(self, signum: int):
+        super().__init__(f"signal {signum}")
+        self.signum = signum
+
+
+# After SIGTERM the container has about 30 s before SIGKILL (Modal): prime-rl gets this long, then the desktops the rest.
+SIGNAL_GRACE_S = 8.0
+
+
 def run_stoppable(cmd: list[str], meter: Meter, watch=None) -> int:
     """Run cmd in its own process group; the meter's limit, or a stop signal the watch (StopWatch) sees, sends SIGTERM
-    to the group, then SIGKILL after 120 s."""
+    to the group, then SIGKILL after 120 s. A signal to this process (Interrupted) stops the group the same way with
+    SIGNAL_GRACE_S instead of 120 s, then goes on up."""
     print("$ " + " ".join(cmd), flush=True)
     proc = subprocess.Popen(cmd, cwd=PRIME_RL, env=child_env(), start_new_session=True)
 
-    def stop():
+    def stop(grace_s: float = 120.0):
         try:
             os.killpg(proc.pid, signal.SIGTERM)
-            proc.wait(timeout=120)
+            proc.wait(timeout=grace_s)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=10)
+            except (ProcessLookupError, subprocess.TimeoutExpired):
+                pass
         except ProcessLookupError:
             pass
     meter.on_limit = stop
     if watch is not None:
         watch.on_stop = stop
-    return proc.wait()
+    try:
+        return proc.wait()
+    except Interrupted:
+        stop(SIGNAL_GRACE_S)
+        raise
 
 
 def write_toml(text: str, path: Path) -> Path:
@@ -748,6 +769,10 @@ class Reporter:
         self.episodes_on = False                # set once the console says this run records
         self.episode_steps: set[int] = set()    # trainer steps whose episodes were handled
         self.episodes_sent = 0
+        # [run] release_after_s: the gateway closes this run's desktops when it hears nothing for this long (0: its
+        # default, 30 min). A small heartbeat goes every release_after_s / 6 so a live trainer never comes close.
+        self.release_after_s = int(cfg["run"].get("release_after_s", RELEASE_AFTER_S) or 0)
+        self.alive_every_s = max(5.0, self.release_after_s / 6) if self.release_after_s else 0.0
 
     def _call(self, method: str, path: str, body: dict, key: str | None = None) -> dict | None:
         code, out = http_json(method, self.url + path, self.token, body, key)
@@ -852,13 +877,39 @@ class Reporter:
                 "model": self.cfg["model"]["repo"], "trainer": "prime-rl", "total_steps": int(r["max_steps"]),
                 "desktops_provisioned": int(self.cfg["tasks"]["desktops"]), "label": run_label(self.cfg),
                 "config": {"revision": self.cfg["model"].get("revision"), "drums_verifiers": self.cfg.get("image", {}).get("drums_verifiers")}}
-        opened = self._call("POST", "/v1/runs", body, key=f"drums-rl-{self.run_id}")
+        if self.release_after_s:
+            body["release_after_s"] = self.release_after_s
+        opened = self.open(body)
         self.id = (opened or {}).get("id")
         if self.id:
             print(f"[drums_rl] reporting to Drums as trainer run {self.id}", flush=True)
             self._tag_desktops((opened or {}).get("label"))
             threading.Thread(target=self._loop, daemon=True).start()
+            if self.alive_every_s:
+                threading.Thread(target=self._alive, daemon=True).start()
         return self
+
+    def open(self, body: dict) -> dict | None:
+        """POST /v1/runs. The key is fixed per console run, so a retried attempt (a crash, a preemption) gets the same
+        trainer run back and goes on. When that run has ended meanwhile (marked lost: the attempt was away longer than
+        release_after_s), the next key in the chain opens a new run for the same console run; the chain is
+        deterministic, so a retry of that attempt finds its run again."""
+        key = f"drums-rl-{self.run_id}"
+        opened = None
+        for _ in range(8):
+            opened = self._call("POST", "/v1/runs", body, key=key)
+            if not opened or opened.get("status") in (None, "running") or not opened.get("id"):
+                return opened
+            print(f"[drums_rl] trainer run {opened['id']} has ended ({opened.get('status')}); opening a new one", flush=True)
+            key = f"drums-rl-{self.run_id}-after-{str(opened['id'])[:8]}"
+        return opened
+
+    def _alive(self) -> None:
+        """An empty heartbeat every alive_every_s: the run's liveness, apart from the progress loop (which also uploads
+        checkpoints and episode videos and can take minutes)."""
+        while not self._stop.wait(self.alive_every_s):
+            if self.id and not self.ended:
+                self._call("PATCH", f"/v1/runs/{self.id}", {})
 
     def _tag_desktops(self, label: str | None) -> None:
         """The desktops prime-rl's env workers create belong to this run: they are child processes, so they learn the run
@@ -961,6 +1012,99 @@ class Reporter:
             os.environ.pop("DRUMS_RUN_ID", None)
             os.environ.pop("DRUMS_RUN_LABEL", None)
         return False
+
+
+# --- desktops held by the env workers (run 3, 2026-12-08) ------------------------------------------------------------
+#
+# An attempt hard-stopped at 01:20Z left 32 desktops leased (about 22 min of their idle lease to go) until they were
+# deleted by hand. Now the env workers write every desktop they open and close to DESKTOPS_FILE
+# (drums_verifiers.taskset.Ledger), and the train command deletes what is still open whenever it stops: a clean end,
+# a stop signal from Drums, a crash of prime-rl, SIGTERM (`modal app stop`, a preemption). A SIGKILL leaves them to the
+# gateway: with release_after_s it closes the desktops of a run it has not heard from for that long.
+
+DESKTOPS_FILE = "drums-desktops.jsonl"
+RELEASE_AFTER_S = 120                   # [run] release_after_s default; 0 leaves the gateway's 30 min
+
+
+def live_desktops(path: Path) -> list[str]:
+    """The desktop ids opened in the file and not closed, in the order they were opened."""
+    live: dict[str, None] = {}
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue                    # a line cut by a kill
+        i = str(row.get("id") or "")
+        if not i:
+            continue
+        if row.get("op") == "open":
+            live[i] = None
+        elif row.get("op") == "close":
+            live.pop(i, None)
+    return list(live)
+
+
+def release_desktops(path: Path, why: str, budget_s: float = 20.0) -> dict:
+    """Delete every desktop still open in the desktops file (DELETE /v1/computers/<id> on DRUMS_URL, in parallel, within
+    budget_s). A desktop already gone (404, 410) counts as released. Each release is written back as a close, so a
+    second call does nothing. Never raises."""
+    from concurrent.futures import ThreadPoolExecutor
+    ids = live_desktops(path)
+    if not ids:
+        return {"released": 0, "failed": 0}
+    url = (os.environ.get("DRUMS_URL") or "").rstrip("/")
+    token = os.environ.get("DRUMS_TOKEN") or ""
+    if not (url and token):
+        log_error(f"{len(ids)} desktop(s) still open ({why}) and no DRUMS_URL/DRUMS_TOKEN to close them")
+        return {"released": 0, "failed": len(ids)}
+    t0 = time.monotonic()
+
+    def close(i: str) -> bool:
+        delay = 0.25
+        while True:
+            left = budget_s - (time.monotonic() - t0)
+            if left <= 1:
+                return False
+            code, _ = http_json("DELETE", f"{url}/v1/computers/{urllib_quote(i)}", token, None, timeout=min(10.0, left))
+            if 200 <= code < 300 or code in (404, 410):
+                return True
+            if code not in (0, 429) and code < 500:
+                return False                # refused (401, 403, ...): asking again does not change it
+            time.sleep(min(delay, max(0.0, left - 1)))  # unreachable, overloaded, 5xx: again while the budget lasts
+            delay = min(2.0, delay * 2)
+    with ThreadPoolExecutor(max_workers=min(32, len(ids))) as ex:
+        ok = list(ex.map(close, ids))
+    done = [i for i, k in zip(ids, ok) if k]
+    if done:
+        data = "".join(json.dumps({"op": "close", "id": i, "t": round(time.time(), 3), "by": "drums_rl"}) + "\n" for i in done)
+        try:
+            with open(path, "rb") as f:
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":
+                    data = "\n" + data         # after a line cut by a kill, start a new one
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND)
+            try:
+                os.write(fd, data.encode())
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+    out = {"released": len(done), "failed": len(ids) - len(done)}
+    msg = f"closed {len(done)} of {len(ids)} desktop(s) still open ({why}) in {time.monotonic() - t0:.1f} s"
+    if out["failed"]:
+        log_error(msg + f"; {out['failed']} could not be closed now (Drums closes them when this run's lease ends)")
+    else:
+        print(f"[drums_rl] {msg}", flush=True)
+    return out
+
+
+def urllib_quote(s: str) -> str:
+    import urllib.parse
+    return urllib.parse.quote(s, safe="")
 
 
 # --- stop signals from Drums (run bef5b925, 2026-12-08) -----------------------------------------------------------------
@@ -1211,6 +1355,10 @@ def _train(cfg: dict, a, run_dir: Path, p: Path, rep: Reporter | None = None) ->
         write_stopped(run_dir, ended, "cancelled")
         return 0
     (run_dir / "STOPPED").unlink(missing_ok=True)     # a stop of an earlier attempt is not this attempt's reason
+    desktops = run_dir / DESKTOPS_FILE
+    release_desktops(desktops, "left by an earlier attempt")
+    run_dir.mkdir(parents=True, exist_ok=True)
+    os.environ["DRUMS_DESKTOPS_FILE"] = str(desktops)
     args = []
     if run_dir.is_dir() and any(run_dir.iterdir()):
         moved = move_partial_steps(run_dir)
@@ -1219,8 +1367,26 @@ def _train(cfg: dict, a, run_dir: Path, p: Path, rep: Reporter | None = None) ->
         last = latest_complete(run_dir)
         print(f"[drums_rl] resuming {run_dir} from {last.name if last else 'scratch (no complete checkpoint)'}", flush=True)
         args.append("--resume")
-    with Meter(cfg, "train", *gpu_kind(cfg), limits=True) as m, watch:
-        rc = run_stoppable(UV_RUN + ["rl", "@", str(p), *args, *a.extra], m, watch)
+    def on_signal(signum, _frame):
+        raise Interrupted(signum)
+    handlers = {}
+    if threading.current_thread() is threading.main_thread():
+        handlers = {s: signal.signal(s, on_signal) for s in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        with Meter(cfg, "train", *gpu_kind(cfg), limits=True) as m, watch:
+            rc = run_stoppable(UV_RUN + ["rl", "@", str(p), *args, *a.extra], m, watch)
+    except Interrupted as e:
+        for s in handlers:
+            signal.signal(s, signal.SIG_IGN)    # a second signal must not cut the release short
+        name = signal.Signals(e.signum).name
+        release_desktops(desktops, f"{name}")
+        log_error(f"{name}: prime-rl stopped and its desktops closed. The trainer run stays open, so a retry of this "
+                  f"attempt (a preemption) goes on from the last complete checkpoint: {latest_complete(run_dir)}")
+        raise SystemExit(128 + e.signum)
+    finally:
+        for s, h in handlers.items():
+            signal.signal(s, h)
+    release_desktops(desktops, "prime-rl ended")
     if watch.reason:
         last = latest_complete(run_dir)
         log_error(f"stopped: {watch.reason}. Last complete checkpoint: {last}. The GPUs are released; this is not retried.")

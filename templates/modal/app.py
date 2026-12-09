@@ -84,11 +84,34 @@ def _runner(*args: str) -> int:
     weights.reload()
     cmd = [sys.executable, f"{IN_CONTAINER}/common/drums_rl.py", *args]
     print("$ " + " ".join(cmd), flush=True)
-    rc = subprocess.run(cmd, env={**os.environ, **ENV}).returncode
+    proc = subprocess.Popen(cmd, env={**os.environ, **ENV})
+    try:
+        rc = proc.wait()
+    except BaseException:
+        # `modal app stop` or a preemption: Modal interrupts this function and kills the container about 30 s later.
+        # subprocess.run would SIGKILL drums_rl here; SIGTERM lets it stop prime-rl and close its desktops first.
+        _forward_stop(proc)
+        raise
     runs.commit()
     if rc != 0:
         raise RuntimeError(f"drums_rl {args[0]} exited {rc}")
     return rc
+
+
+def _forward_stop(proc: subprocess.Popen, wait_s: float = 25.0) -> None:
+    """SIGTERM to drums_rl, then up to wait_s for it to stop prime-rl and close its desktops (drums_rl._train)."""
+    import signal
+    try:
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(timeout=wait_s)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    except (ProcessLookupError, OSError):
+        pass
+    try:
+        runs.commit()
+    except Exception:  # noqa: BLE001 - the container is going away
+        pass
 
 
 def _mark_started(what: str) -> None:

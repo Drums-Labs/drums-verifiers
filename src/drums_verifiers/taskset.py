@@ -32,7 +32,12 @@ Stop signals: a desktop create or fork refused for good (403 `budget_exceeded` o
 other 4xx, stops this process from asking for desktops: the refusal is logged at ERROR, written to $DRUMS_STOP_FILE
 (drums_rl.py's train command watches it and ends the run), and every later episode fails at once without calling the
 gateway. Waiting does not lift such a limit, so retrying only keeps the GPUs busy for nothing (run bef5b925,
-2026-12-08: 1 h 48 min of 8 x H200 after the run's cap was reached)."""
+2026-12-08: 1 h 48 min of 8 x H200 after the run's cap was reached).
+
+Desktops held: with $DRUMS_DESKTOPS_FILE set (drums_rl.py's train command sets it), every env this process creates is
+appended to that file as `{"op": "open", "id": ...}` and every env it closes as `{"op": "close", "id": ...}`. When the
+trainer stops, cleanly or on SIGTERM, it deletes what is still open, so a stopped trainer does not leave desktops
+running until their idle lease ends (run 3, 2026-12-08: 32 desktops of a hard-stopped attempt, deleted by hand)."""
 from __future__ import annotations
 
 import asyncio
@@ -400,6 +405,35 @@ class Breaker:
 BREAKER = Breaker()
 
 
+class Ledger:
+    """The desktops this process holds, appended to $DRUMS_DESKTOPS_FILE (one JSON line per open or close, written with
+    one O_APPEND write so the lines of several worker processes never mix). Off without the variable; never raises."""
+
+    def _write(self, op: str, ids) -> None:
+        path = os.environ.get("DRUMS_DESKTOPS_FILE")
+        ids = [str(i) for i in ids if i]
+        if not path or not ids:
+            return
+        data = "".join(json.dumps({"op": op, "id": i, "t": round(time.time(), 3), "pid": os.getpid()}) + "\n" for i in ids)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            try:
+                os.write(fd, data.encode())
+            finally:
+                os.close(fd)
+        except OSError as err:
+            log.warning("drums_verifiers: could not write the desktops file %s: %s", path, err)
+
+    def opened(self, *ids) -> None:
+        self._write("open", ids)
+
+    def closed(self, *ids) -> None:
+        self._write("close", ids)
+
+
+LEDGER = Ledger()
+
+
 def upstream_of(e) -> str | None:
     up = _details(e).get("upstream")
     return up.get("service") if isinstance(up, dict) else None
@@ -438,7 +472,7 @@ class DrumsEnv(vf.Env[DrumsEnvConfig]):
             await asyncio.sleep(wait)
             delay = min(30.0, delay * 2)
 
-    async def _cleanup(self, what: str, fn, episode_id: str, task_id) -> None:
+    async def _cleanup(self, what: str, fn, episode_id: str, task_id, env_id: str | None = None) -> None:
         """Close an env or delete a fork state. A DELETE is not retried by the SDK, so a drumsd restart at that moment
         (systemd brings it back in about a second) would leave the env or state behind: retry while drumsd is unreachable,
         up to 120 s. An env already gone counts as closed. A cleanup that still fails is recorded, never silent."""
@@ -449,8 +483,10 @@ class DrumsEnv(vf.Env[DrumsEnvConfig]):
         while True:
             try:
                 await asyncio.to_thread(fn)
+                LEDGER.closed(env_id)
                 return
             except gone:
+                LEDGER.closed(env_id)
                 return
             except unavailable as e:
                 err = e
@@ -533,6 +569,7 @@ class DrumsEnv(vf.Env[DrumsEnvConfig]):
             if task_hashes(osw):
                 await asyncio.to_thread(self._ensure_verifiers, c, osw)
             parent = await self._admitted(c.create, task.data.drums_image, osw, waits=waits)
+            LEDGER.opened(parent.id)
             BREAKER.admitted()
             made.append(parent)
             await asyncio.to_thread(parent.wait_valid)
@@ -557,6 +594,7 @@ class DrumsEnv(vf.Env[DrumsEnvConfig]):
                 kids, failed = e.ok, e.failed
                 failed_ids.extend(i for i in (getattr(f, "env_id", None) for f in failed) if i)
             fork_s = time.monotonic() - t1
+            LEDGER.opened(*[k.id for k in kids], *failed_ids)
             made.extend(kids)
             for i, f in enumerate(failed):
                 self._record({"t": time.time(), "episode_id": episode_id, "task": osw.get("id"), "parent": parent.id,
@@ -582,8 +620,9 @@ class DrumsEnv(vf.Env[DrumsEnvConfig]):
             await asyncio.gather(*[self._play(task, agents, k, parent.id, episode_id, extra) for k in kids])
         except Exception as e:
             fid = getattr(e, "env_id", None)
-            if fid and fid not in {x.id for x in made}:
+            if fid and fid not in {x.id for x in made} and fid not in failed_ids:
                 failed_ids.append(fid)
+                LEDGER.opened(fid)
             ref = refusal(e) if stage in ("create", "fork") else None
             if ref:
                 BREAKER.refuse(ref, str(getattr(e, "message", None) or e), self.config.refused_creates_max)
@@ -601,9 +640,9 @@ class DrumsEnv(vf.Env[DrumsEnvConfig]):
             states = {str(k.from_state) for k in made[1:]}
             tid = osw.get("id")
             for e in made:
-                await self._cleanup(f"close {e.id}", e.close, episode_id, tid)
+                await self._cleanup(f"close {e.id}", e.close, episode_id, tid, e.id)
             tc = self.taskset.config
             for fid in failed_ids:      # a down env left by a failed restore stays in drumsd's live list until closed
-                await self._cleanup(f"close {fid}", lambda i=fid: sdk.env(i, tc.url, tc.token_file).close(), episode_id, tid)
+                await self._cleanup(f"close {fid}", lambda i=fid: sdk.env(i, tc.url, tc.token_file).close(), episode_id, tid, fid)
             for st in states:
                 await self._cleanup(f"delete_state {st}", lambda st=st: c.delete_state(st), episode_id, tid)

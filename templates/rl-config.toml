@@ -60,6 +60,11 @@ recipe = "common/prime-rl-drums.toml"  # the prime-rl TOML template, relative to
 # stop_grace_s = 180
 # stop_watch_s = 5                   # how often the stop file and the desktop record are read
 # console_poll_s = 30                # how often the console run's status is read
+# Desktops are closed whenever the train command stops (a clean end, a stop signal, a crash, SIGTERM from `modal app
+# stop` or a preemption). If the trainer is killed outright, the gateway closes them once it has heard nothing from
+# this run for release_after_s (60 to 1800; 0 leaves the gateway's default of 30 min). A small heartbeat goes every
+# release_after_s / 6.
+# release_after_s = 120
 
 [budget]
 # The GPU limit, enforced by this trainer on your compute (Drums never sees your GPUs). The train function stops itself
