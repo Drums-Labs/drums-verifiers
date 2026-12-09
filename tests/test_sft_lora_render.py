@@ -98,3 +98,28 @@ def test_lora_export_names_match_the_weight_broadcast():
     }
     cfg = L.adapter_config("Qwen/Qwen3.5-4B", 16, 32.0, ["q_proj"])
     assert cfg["peft_type"] == "LORA" and cfg["r"] == 16 and cfg["base_model_name_or_path"] == "Qwen/Qwen3.5-4B"
+
+
+def test_lora_export_writes_the_adapter_then_the_merged_model(env, monkeypatch):
+    tmp, _, _ = env
+    cfg = config(tmp, 'adapter = "lora"')
+    step = R.runs_dir() / cfg["run"]["name"] / "checkpoints" / "step_2" / "trainer"
+    step.mkdir(parents=True)
+    (step / ".metadata").write_text("")
+    snap = tmp / "snap"
+    snap.mkdir()
+    (snap / "tokenizer.json").write_text("{}")
+    monkeypatch.setattr(R, "snapshot_dir", lambda c: snap)
+    calls = []
+    def sh(args, **k):
+        calls.append([str(a) for a in args])
+        if calls[-1][-4].endswith("drums_lora_merge.py"):
+            Path(calls[-1][-1]).mkdir(parents=True)  # the merge creates the model directory
+        return 0
+    monkeypatch.setattr(R, "sh", sh)
+    out = R.cmd_export(cfg, type("A", (), {"step": 2})())
+    assert out == R.runs_dir() / "exports" / cfg["run"]["name"] / "step_2"
+    exp, merge = calls
+    assert exp[exp.index(next(a for a in exp if a.endswith("drums_lora_export.py"))) + 2] == str(out / "adapter")
+    assert merge[-4:] == [str(R.HERE / "drums_lora_merge.py"), str(snap), str(out / "adapter"), str(out)]
+    assert (out / "tokenizer.json").exists()  # the merged model is a complete model directory

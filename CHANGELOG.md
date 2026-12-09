@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A LoRA export also writes the merged model.** `drums_rl.py export` with `[run] adapter = "lora"` writes the PEFT
+  adapter to `exports/<run>/step_N/adapter/` and the adapter merged into the base (`templates/common/drums_lora_merge.py`,
+  W += B·A·alpha/r in float32, stored in the base dtype, shard by shard) to `exports/<run>/step_N/`. Evaluating or
+  serving an export therefore works the same for LoRA and full runs. The merged copy is as large as the base model.
+  The merge refuses an adapter module with no matching base weight and writes nothing. It matches PEFT's
+  `merge_and_unload` on a tiny Qwen3 (test needs torch, transformers and peft; skipped without them). Full-weight
+  exports are unchanged. Before this, the adapter sat at `exports/<run>/step_N/` itself.
 - **The shape adapter reads a string pair in x.** `adapt_args` rewrites `{"x": "717, 683"}` (or `"(717, 683)"`) to
   x and y for click, move and scroll, when `y` is absent or equals the second number (reason `x_string_pair`). A `y`
   that disagrees is left alone for the tool to refuse; nothing is guessed. This applies to every model, including the
