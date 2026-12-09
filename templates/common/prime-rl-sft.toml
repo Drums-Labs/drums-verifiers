@@ -1,0 +1,62 @@
+# prime-rl recipe for supervised fine-tuning on Drums episodes or an uploaded chat file (drums_sft.py writes the rows).
+#
+# Rendered by templates/common/drums_rl.py (`train` with [run] method = "sft"); run as `uv run --no-sync sft @ <file>`.
+# The rows are one directory with rows.jsonl (OpenAI chat: messages + tools); the loss is on assistant messages only.
+# A vision base model trains with [model.vlm] (vision tower frozen) and micro_batch_size 1, as prime-rl requires.
+# LoRA ([run] adapter = "lora") adds [model.lora]; drums_rl puts those lines in.
+
+max_steps = "@MAX_STEPS@"
+output_dir = "@OUTPUT_DIR@"
+dashboard = false
+
+[run]
+name = "@RUN_NAME@"
+
+[model]
+name = "@MODEL@"
+attn = "auto"
+optimization_dtype = "float32"
+reduce_dtype = "float32"
+# @VLM_LINES@
+
+[model.ac]
+mode = "full"
+
+[deployment]
+type = "single_node"
+gpus_per_node = "@GPUS@"
+num_train_gpus = "@GPUS@"
+num_infer_gpus = 0
+
+[ckpt]
+interval = "@CKPT_INTERVAL@"
+keep_last = 3
+
+[monitors]
+wandb = "None"
+prime = "None"
+
+[optim]
+type = "adamw"
+lr = "@LR@"
+max_norm = 1.0
+
+[scheduler]
+type = "constant"
+
+[data]
+type = "sft"
+name = "@DATA_DIR@"
+batch_size = "@BATCH_SIZE@"
+micro_batch_size = 1
+seq_len = "@SEQ_LEN@"
+shuffle = true
+seed = "@SEED@"
+
+[data.loss_mask]
+assistant = true
+tool = false
+
+[renderer]
+name = "@RENDERER@"
+enable_thinking = false
