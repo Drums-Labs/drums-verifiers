@@ -24,6 +24,7 @@ from pydantic import Field
 from verifiers.v1.utils.decorators import discover_decorated
 
 from . import actions as A
+from . import rules as R
 from .coords import ADAPTED_META
 from .episodes import FrameRecorder
 from . import scalecua as S
@@ -40,6 +41,8 @@ class DrumsState(vf.State):
     invalid, not broken; the task drops it."""
     action_s: float = 0.0
     transcript: list[dict] = []
+    done_called: bool = False
+    """The agent called computer_done (task rules, rules.py): the rollout ends before the next model call."""
     """One entry per tool call, in order (when the env's `transcript` flag is on): tool, arguments (JSON, cut to
     ARGS_MAX characters), status, latency_s (the whole call: action, pause and screenshot), t (unix time at the end), and
     `adapted` (the shape adapter's reasons, coords.py) when the chat program rewrote the call's arguments."""
@@ -141,6 +144,10 @@ class DesktopToolset(vf.Toolset[ComputerConfig, DrumsState]):
 
     async def setup_task(self, task) -> None:
         self.transcript_on = bool(getattr(task, "drums_transcript", True))
+        try:
+            self.rules = R.parse_rules(getattr(task, "osworld", None)) or R.Rules()
+        except R.RulesError:
+            self.rules = R.Rules()     # DrumsEnv refuses such a task before any env exists
         self.env_id = getattr(task, "drums_env_id", None)
         frames = getattr(task, "drums_frames", None)
         # DrumsEnv chose this rollout for episode videos and passed where its frames go (sampling already decided)
@@ -167,6 +174,8 @@ class DesktopToolset(vf.Toolset[ComputerConfig, DrumsState]):
         st = self.state
         if st.infra_error or st.quarantined:
             return f"The environment stopped earlier ({st.infra_error or st.quarantined}); no action was taken."
+        if st.done_called:
+            return R.AFTER_DONE_TEXT
         if self.env is None:
             st.infra_error = getattr(self, "bind_error", None) or "no Drums env bound to this rollout"
             return f"The environment is unavailable ({st.infra_error})."
@@ -206,6 +215,21 @@ class DesktopToolset(vf.Toolset[ComputerConfig, DrumsState]):
         self.state.invalid_actions += 1
         return f"Invalid action: {e}"
 
+    @property
+    def task_rules(self) -> R.Rules:
+        return getattr(self, "rules", None) or R.Rules()
+
+    def _terminal_refused(self, what: str):
+        """The invalid-action answer for a terminal shortcut or tool in a task whose terminal is blocked."""
+        return self._invalid(A.ActionError(R.TERMINAL_REFUSAL.format(what=what)))
+
+    async def done(self):
+        """Registered as computer_done only for a task whose rules require it (rules.py)."""
+        st = self.state
+        if not st.done_called:
+            st.done_called = True
+        return R.DONE_TEXT
+
 
 class ComputerToolset(DesktopToolset):
     """Drums' own tools: one tool per action, coordinates in screenshot pixels (or on the 0..1000 grid)."""
@@ -217,10 +241,13 @@ class ComputerToolset(DesktopToolset):
 
     def register(self, mcp) -> None:
         if not self.relative:              # pixels: exactly verifiers' registration (the tool schema is unchanged)
-            return super().register(mcp)
-        for fn in discover_decorated(self, "tool"):
-            desc = (fn.__doc__ or "").strip().replace("in screenshot pixels", "on the 0-1000 grid") or None
-            mcp.add_tool(self._with_state(fn), name=getattr(fn, "tool_name", None) or fn.__name__, description=desc)
+            super().register(mcp)
+        else:
+            for fn in discover_decorated(self, "tool"):
+                desc = (fn.__doc__ or "").strip().replace("in screenshot pixels", "on the 0-1000 grid") or None
+                mcp.add_tool(self._with_state(fn), name=getattr(fn, "tool_name", None) or fn.__name__, description=desc)
+        if self.task_rules.require_done:   # setup_task ran before register (verifiers' server), so the task is known
+            mcp.add_tool(self._with_state(self.done), name="done", description=R.DONE_DESCRIPTION)
 
     @vf.tool
     async def screenshot(self):
@@ -279,6 +306,8 @@ class ComputerToolset(DesktopToolset):
             code = A.key(keys)
         except A.ActionError as e:
             return self._invalid(e)
+        if self.task_rules.terminal_blocked and R.terminal_key(A._keys(keys)):
+            return self._terminal_refused(f"key({keys!r})")
         return await self._do(f"key({keys!r})", code)
 
     @vf.tool
@@ -297,6 +326,8 @@ class HybridToolset(ComputerToolset):
         st = self.state
         if st.infra_error or st.quarantined:
             return f"The environment stopped earlier ({st.infra_error or st.quarantined}); no action was taken."
+        if st.done_called:
+            return R.AFTER_DONE_TEXT
         if self.env is None:
             st.infra_error = getattr(self, "bind_error", None) or "no Drums env bound to this rollout"
             return f"The environment is unavailable ({st.infra_error})."
@@ -319,6 +350,8 @@ class HybridToolset(ComputerToolset):
     @vf.tool
     async def shell(self, command: str, timeout_s: float = 60):
         """Run a bash command in the desktop as the desktop user (no root, no internet); returns returncode, stdout, stderr."""
+        if self.task_rules.terminal_blocked:
+            return self._terminal_refused("the shell tool")
         return await self._hy(f"shell({command!r})", "shell", {"command": command, "timeout_s": timeout_s})
 
     @vf.tool
@@ -390,10 +423,15 @@ class ScaleCuaToolset(DesktopToolset):
                                        scroll_direction=scroll_direction, start_coordinate=start_coordinate, text=text).items()
                 if v is not None}
         sw, sh = self.screen or self.obs
+        if (self.task_rules.terminal_blocked and action in ("key", "hold_key") and isinstance(text, str)
+                and R.terminal_key(A._keys(text))):
+            return self._terminal_refused(f"computer({args})")
         try:
             code = S.args_to_pyautogui(args, sw, sh, self.config.relative_coordinates)
         except (ValueError, TypeError) as e:
             return self._invalid(e)
+        if code == S.DONE and self.task_rules.require_done:   # the ScaleCUA agent's own "task done" action
+            self.state.done_called = True
         if code in (S.DONE, S.FAIL, "CALL_USER"):
             return f"{code}: no action."
         return await self._do(f"computer({args})", code, ok_text="Success")

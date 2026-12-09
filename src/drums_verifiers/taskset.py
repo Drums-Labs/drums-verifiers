@@ -21,6 +21,10 @@ Group rollouts from one reached state (GRPO from a fork): with `fork_n = N`, one
 scored by its own checker and verdict. The N traces of the episode are the group: prime-rl's `grpo` with `group_size = 1`
 (the group is the one episode) or `hierarchical_grpo` with `episode_agents = ["agent"]`.
 
+Task rules (rules.py): a task's `drums_rules` can require an explicit `computer_done` (the reward is 1 only when it was
+called) and block the terminal (refused shortcuts, a setup step, and a detector before the verifier: terminal use is a
+valid 0). Absent, nothing changes.
+
 Every scored trace is also appended to a JSONL record (`record_path`): env ids, fork parent, verdict, failed gates, score,
 reward handed out, drop reason, timings. With `transcript = true` (the default) the row also carries the episode's action
 list (`transcript`: tool, arguments cut to 200 characters, status, latency) and per-turn token counts (`turn_tokens`: prompt,
@@ -55,6 +59,7 @@ import verifiers.v1 as vf
 
 from .episodes import FrameRecorder
 from . import actions as A
+from . import rules as R
 from . import scalecua as S
 from . import sdk
 from .tools import ComputerConfig, ComputerToolset, DrumsState, HybridToolset, ScaleCuaToolset
@@ -79,15 +84,18 @@ HYBRID_PIXELS = "coordinates are pixels of the\n{w}x{h} screenshot"
 HYBRID_GRID = "coordinates are on a 0-1000 grid over the\nscreenshot, (0, 0) top-left and (1000, 1000) bottom-right"
 
 
-def system_prompt(style: str, obs: tuple[int, int], coordinates: str = "pixels") -> str:
-    """The system prompt of a tool style. relative_1000 (drums, hybrid) replaces the pixel coordinates sentence."""
+def system_prompt(style: str, obs: tuple[int, int], coordinates: str = "pixels", rules: R.Rules | None = None) -> str:
+    """The system prompt of a tool style. relative_1000 (drums, hybrid) replaces the pixel coordinates sentence. A task
+    whose rules require done gets rules.DONE_SENTENCE in place of the closing sentence (the scalecua style keeps its own
+    prompt: its DONE action counts as done)."""
     if style == "scalecua":
         return S.build_system_prompt()
     if style == "hybrid":
         p = HYBRID_PROMPT if coordinates == "pixels" else HYBRID_PROMPT.replace(HYBRID_PIXELS, HYBRID_GRID)
     else:
         p = SYSTEM_PROMPT if coordinates == "pixels" else SYSTEM_PROMPT.replace(PIXELS_LINE, GRID_LINE)
-    return p.format(w=obs[0], h=obs[1])
+    p = p.format(w=obs[0], h=obs[1])
+    return R.system_prompt_with_done(p) if rules and rules.require_done else p
 
 
 class DrumsTaskData(vf.TaskData):
@@ -160,7 +168,23 @@ class DrumsTask(vf.Task[DrumsTaskData, DrumsState, DrumsTaskConfig]):
         that is the last allowed turn ends the rollout here, before the harness sees it: its tool calls are not executed.
         (Found in the real-model acceptance: 6 Calc traces ran a 15th action whose screenshot was never recorded.)"""
         cap = self.data.drums_turn_cap
-        return bool(cap and response.message.tool_calls and trace.num_turns + 1 >= cap)
+        calls = response.message.tool_calls
+        if not (cap and calls and trace.num_turns + 1 >= cap):
+            return False
+        rules = self.rules
+        if rules and rules.require_done and any(c.name == R.DONE_TOOL for c in calls):
+            trace.state.done_called = True     # the last allowed reply says done; nothing of it runs on the desktop
+        return True
+
+    @property
+    def rules(self) -> R.Rules | None:
+        """The task's rules (rules.py), or None: today's behaviour."""
+        return R.parse_rules(self.data.osworld)
+
+    @vf.stop
+    def done_called(self, trace: vf.Trace) -> bool:
+        """The agent called computer_done (task rules): end the rollout before the next model call."""
+        return bool(getattr(trace.state, "done_called", False))
 
     @vf.stop
     def env_failed(self, trace: vf.Trace) -> bool:
@@ -187,17 +211,28 @@ class DrumsTask(vf.Task[DrumsTaskData, DrumsState, DrumsTaskConfig]):
             trace.drop(f"drums_invalid:{v.get('verdict')}:{','.join(map(str, v.get('gates', []))) or 'quarantined'}")
             return None
 
+        rules = self.rules
+
         def verify():
             env = sdk.env(self.data.drums_env_id, cfg.url, cfg.token_file)
+            terminal = None
+            if rules and rules.terminal_blocked:   # before the verifier: its postconfig must not count as terminal use
+                res = env.step(R.detect_step()).get("result") or {}
+                terminal = R.parse_detect(res.get("output") if isinstance(res, dict) else None)
             t0 = time.monotonic()
             r = env.verify(strict=False)
-            return r, time.monotonic() - t0
-        r, dt = await asyncio.wait_for(asyncio.to_thread(verify), self.config.verify_timeout_s)
+            return r, time.monotonic() - t0, terminal
+        r, dt, terminal = await asyncio.wait_for(asyncio.to_thread(verify), self.config.verify_timeout_s)
         info = {"env": r.env_id, "episode": r.episode, "task": r.task_id, "valid": r.valid, "verdict": r.verdict,
                 "failed_gates": r.bad_gates, "score": r.score, "checker_error": r.checker_error, "verify_s": round(dt, 3),
                 "actions": trace.state.actions, "invalid_actions": trace.state.invalid_actions, "parent": self.data.drums_parent,
                 "audit": getattr(r, "audit", None) or {}, "audit_flags": getattr(r, "audit_flags", []),
                 "trusted": getattr(r, "trusted", None)}
+        if rules:
+            info["rules"] = {"require_done": rules.require_done, "terminal": "blocked" if rules.terminal_blocked else "allowed"}
+            info["done_called"] = bool(trace.state.done_called)
+            if rules.terminal_blocked:
+                info["terminal_used"] = terminal or []
         if self.data.drums_transcript:
             info["transcript"] = list(trace.state.transcript)
         trace.info["drums"] = info
@@ -210,6 +245,17 @@ class DrumsTask(vf.Task[DrumsTaskData, DrumsState, DrumsTaskConfig]):
         if not r.valid:
             trace.drop(f"drums_invalid:{r.verdict}:{','.join(map(str, r.bad_gates)) or '-'}")
             return None                        # no reward at all: never a normal 0
+        if rules:                              # the task's rules gate a valid score (a valid 0, never a drop)
+            if rules.require_done:
+                trace.record_metric("drums_done_called", float(bool(trace.state.done_called)))
+            if rules.terminal_blocked:
+                trace.record_metric("drums_terminal_used", float(bool(terminal)))
+            if rules.terminal_blocked and terminal:
+                info["rule_failed"] = R.TERMINAL_USED
+                return 0.0
+            if rules.require_done and not trace.state.done_called:
+                info["rule_failed"] = "done not called"
+                return 0.0
         return float(r.score)
 
 
@@ -530,7 +576,7 @@ class DrumsEnv(vf.Env[DrumsEnvConfig]):
         child = task.with_data(drums_steps=steps0, drums_turn_cap=self.config.agent.max_turns,
             drums_transcript=self.config.transcript, drums_frames=str(rec.root) if rec else None,
             prompt=_first_message(task.data.osworld.get("instruction", ""), png, obs, tools.style),
-            system_prompt=system_prompt(tools.style, obs, tools.coordinates),
+            system_prompt=system_prompt(tools.style, obs, tools.coordinates, task.rules),
             drums_env_id=env.id, drums_episode=env.record.get("episode"), drums_parent=parent)
         t0 = time.time()
         trace = await agents.agent.run(child)
@@ -543,6 +589,7 @@ class DrumsEnv(vf.Env[DrumsEnvConfig]):
                       "parent": parent, "drums_episode": env.record.get("episode"), "valid": d.get("valid"),
                       "verdict": d.get("verdict"), "failed_gates": d.get("failed_gates"), "score": d.get("score"),
                       "checker_error": d.get("checker_error"), "audit_flags": d.get("audit_flags"), "trusted": d.get("trusted"),
+                      **({k: d.get(k) for k in ("rules", "done_called", "terminal_used", "rule_failed") if k in d}),
                       "reward": trace.reward if (trace.ok and not trace.is_dropped) else None,
                       "rewards": {k: (v.value if v is not None else None) for k, v in trace.rewards.items()},
                       "dropped": trace.dropped, "ok": trace.ok, "errors": [e.type + ": " + e.message[:300] for e in trace.errors],
@@ -568,7 +615,8 @@ class DrumsEnv(vf.Env[DrumsEnvConfig]):
                 raise TrainingStopped(f"not asking for a desktop: {why}")
             if task_hashes(osw):
                 await asyncio.to_thread(self._ensure_verifiers, c, osw)
-            parent = await self._admitted(c.create, task.data.drums_image, osw, waits=waits)
+            # the task's rules (rules.py): a blocked terminal adds its setup step; a malformed rule fails here
+            parent = await self._admitted(c.create, task.data.drums_image, R.with_rule_setup(osw), waits=waits)
             LEDGER.opened(parent.id)
             BREAKER.admitted()
             made.append(parent)
