@@ -98,8 +98,8 @@ Where a blind spot matters for a family, the audit names it.
 ## 2. The audit of the 40 existing families
 
 Columns: horizon tier; checker kind; near misses before and after this change; whether `params` was lossy (a summary
-such as `{"n": 7}` that repeats across unrelated variants); the overlap at the D1 and C1 default seeds (train 611161 indices
-0..95, held-out 611162 indices 96..127) after the params fix; D1 or C1 evidence; the grade; the verdict.
+such as `{"n": 7}` that repeats across unrelated variants); the overlap at the default seeds (train 611161 indices
+0..95, held-out 611162 indices 96..127) after the params fix; D1 or earlier pool-review evidence; the grade; the verdict.
 
 Grade: **A** meets every offline criterion (1 to 4, 7); **B** one gap; **C** two or more; **P** parked (the app is not
 proven on Drums: Chrome and VS Code have no checkpoint-compatibility evidence and GIMP is not in today's supported set).
@@ -108,28 +108,28 @@ The band (5) is unmeasured for every family except the D1 three.
 Verdict: **keep** (a candidate for training pools), **fix** (out of every pool until a change that alters the task bytes, not done
 here), **drop** (not worth training on), **park** (stays in the code for later, out of every pool).
 
-| family | app | tier | checker | NM | params | overlap after fix | D1 / C1 evidence | grade | verdict |
+| family | app | tier | checker | NM | params | overlap after fix | D1 / pool-review evidence | grade | verdict |
 |---|---|---|---|---|---|---|---|---|---|
-| files_rename | files | short | files_state | 3 | lossy, fixed | 0 | C1: not chosen, "too easy to be mixed" | B (one action) | keep |
-| files_move_ext | files | short | files_state | 3 | lossy, fixed | 0 | C1 candidate | A | keep |
+| files_rename | files | short | files_state | 3 | lossy, fixed | 0 | pool review: not chosen, "too easy to be mixed" | B (one action) | keep |
+| files_move_ext | files | short | files_state | 3 | lossy, fixed | 0 | pool review: candidate | A | keep |
 | files_delete_pattern | files | short | files_state | 2 -> 3 | lossy, fixed | 0 | | A | keep |
 | files_mkdir_tree | files | short | files_state | 3 | lossy, fixed | 0 | | A | keep |
-| files_zip | files | short | all(zip_members, files_state) | 3 | lossy, fixed | 0 | C1: one instruction collision at some seeds | A | keep |
-| files_count | files | short | text_file number | 3 | lossy, fixed | 0 | C1: "hard without a shell" | B (answer is a small integer) | keep |
-| files_find_copy | files | short | files_state | 3 | lossy, fixed | 0 | C1 candidate | A | keep |
-| files_concat | files | short | files_state (exact bytes) | 3 | lossy, fixed | 0 | C1: "hard without a shell" | C (a GUI copy-paste that adds a trailing newline fails; one shell command) | fix: needs a newline-tolerant check kind |
-| calc_aggregate | calc | short | xlsx_cells, table pinned | 3 | lossy, fixed | 1 instruction at 611162; 0 at 611169 | C1 candidate (seed 611169) | A | keep (held-out seed 611169) |
-| calc_sort | calc | short | xlsx_table | 3 | lossy, fixed | 6 instruction | C1: 4 to 26 instruction collisions at every seed | C (instruction space) | fix: widen the file names |
+| files_zip | files | short | all(zip_members, files_state) | 3 | lossy, fixed | 0 | pool review: one instruction collision at some seeds | A | keep |
+| files_count | files | short | text_file number | 3 | lossy, fixed | 0 | pool review: "hard without a shell" | B (answer is a small integer) | keep |
+| files_find_copy | files | short | files_state | 3 | lossy, fixed | 0 | pool review: candidate | A | keep |
+| files_concat | files | short | files_state (exact bytes) | 3 | lossy, fixed | 0 | pool review: "hard without a shell" | C (a GUI copy-paste that adds a trailing newline fails; one shell command) | fix: needs a newline-tolerant check kind |
+| calc_aggregate | calc | short | xlsx_cells, table pinned | 3 | lossy, fixed | 1 instruction at 611162; 0 at 611169 | pool review: candidate (seed 611169) | A | keep (held-out seed 611169) |
+| calc_sort | calc | short | xlsx_table | 3 | lossy, fixed | 6 instruction | pool review: 4 to 26 instruction collisions at every seed | C (instruction space) | fix: widen the file names |
 | calc_new_column | calc | short | xlsx_table | 3 | lossy, fixed (26 params collisions before) | 0 | | A | keep |
-| calc_rename_sheet | calc | short | xlsx_sheetnames | 2 -> 3 | partly lossy, fixed | 0 | C1 candidate | B (contents unchecked) | keep |
+| calc_rename_sheet | calc | short | xlsx_sheetnames | 2 -> 3 | partly lossy, fixed | 0 | pool review: candidate | B (contents unchecked) | keep |
 | calc_delete_rows | calc | short | xlsx_table | 3 | lossy, fixed | 0 | | A | keep |
 | calc_export_csv | calc | short | csv_table | 3 | lossy, fixed | 24 instruction | | C (one menu action, tiny instruction space) | drop |
-| writer_replace | writer | short | docx_paragraphs | 3 | lossy, fixed | 0 | C1 candidate | A | keep |
-| writer_append | writer | short | docx_paragraphs | 3 | lossy, fixed | 0 | C1: "a whole sentence to type exactly" | B (typing, not GUI skill) | keep |
+| writer_replace | writer | short | docx_paragraphs | 3 | lossy, fixed | 0 | pool review: candidate | A | keep |
+| writer_append | writer | short | docx_paragraphs | 3 | lossy, fixed | 0 | pool review: "a whole sentence to type exactly" | B (typing, not GUI skill) | keep |
 | writer_delete_para | writer | short | docx_paragraphs | 2 -> 3 | lossy, fixed | 0 | | A | keep |
 | writer_bold | writer | short | docx_bold | 2 -> 3 | lossy, fixed | 0 | D1's bold template (d1_writer_style) scanned 0/64 | C (in 3 to 7 of 96 variants per seed the phrase occurs more than once, so the oracle itself scores 0; found by this audit's offline test) | fix: draw a phrase that occurs once |
-| writer_export_pdf | writer | short | pdf_text | 3 | lossy, fixed | 1 instruction | C1: one instruction collision at every seed | C (one menu action) | drop |
-| writer_heading | writer | short | docx_paragraphs | 2 -> 3 | lossy, fixed | 0 | C1 candidate | B (heading style unchecked) | keep |
+| writer_export_pdf | writer | short | pdf_text | 3 | lossy, fixed | 1 instruction | pool review: one instruction collision at every seed | C (one menu action) | drop |
+| writer_heading | writer | short | docx_paragraphs | 2 -> 3 | lossy, fixed | 0 | pool review: candidate | B (heading style unchecked) | keep |
 | impress_title | impress | short | pptx_titles | 2 -> 3 | lossy, fixed | 0 | | B (bodies unchecked) | keep (Impress needs a live check first) |
 | impress_delete_slide | impress | short | pptx_titles | 2 -> 3 | lossy, fixed | 0 | | B (bodies unchecked) | keep (Impress needs a live check first) |
 | impress_add_slide | impress | short | pptx_titles | 2 -> 3 | lossy, fixed | 0 | | B (bodies unchecked) | keep (Impress needs a live check first) |
@@ -157,7 +157,7 @@ miss (7 kept ones and writer_bold). With lossless params the params collisions a
 32 per family (of 32 held-out variants) to 0 for all 26; what remains are instruction collisions in the families
 marked fix or drop. The tasks themselves did not change by one
 byte (`tests/test_library.py` pins the sha256 of the first eight tasks of each family at seed 20261108 against 0.2.2),
-so the C1 pool and every validated set stay valid; `GENERATOR_VERSION` is `t6-factory-3` because `solutions.jsonl`
+so earlier pools and every validated set stay valid; `GENERATOR_VERSION` is `t6-factory-3` because `solutions.jsonl`
 changed.
 
 What the audit found missing: every pre-D1 family is short (most are one edit and a save); nothing tests hidden
