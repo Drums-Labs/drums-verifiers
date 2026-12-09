@@ -1,5 +1,4 @@
 """serve_auth: the key check vLLM runs on every route (templates/common/serve_auth.py). Offline."""
-import asyncio
 import importlib.util
 from pathlib import Path
 
