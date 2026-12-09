@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **The shape adapter reads a string pair in x.** `adapt_args` rewrites `{"x": "717, 683"}` (or `"(717, 683)"`) to
+  x and y for click, move and scroll, when `y` is absent or equals the second number (reason `x_string_pair`). A `y`
+  that disagrees is left alone for the tool to refuse; nothing is guessed. This applies to every model, including the
+  Qwen3.5 27B path, in training and in the Drums eval worker, which carries the same rule. In 50 click probes at
+  temperature 0.8, Qwen3.5 4B wrote this shape 45 times and Qwen3.5 9B 6 times.
 - **Task rules: `require_done` and a blocked terminal.** A task can carry `drums_rules` = `{"require_done": bool,
   "terminal": "allowed" | "blocked"}` in its OSWorld JSON (`drums_verifiers/rules.py`); the Drums eval worker applies
   the same rules to the same task. Absent, nothing changes. Models can keep acting after the task is done when only the
