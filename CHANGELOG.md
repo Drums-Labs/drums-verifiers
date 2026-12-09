@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **`[run] batch_size` and `[run] max_turns` in rl-config.toml.** The samples per step were fixed at 128 in
+  `drums_rl.py`, and the turn limit lived only in the recipe (`env.agent.max_turns`), so the Drums console's run form
+  (which can only say 15) and the trainer could disagree: run 3 (2026-12-08) showed 15 on the run page while its recipe
+  ran 30. Now `batch_size` (default 128) sets the orchestrator batch, and `max_turns` (default 0: the recipe's own,
+  1 to 100) rewrites every `env.agent.max_turns` line of the recipe for training and for evaluation.
 - **GUI clicks from base Qwen3.5 are no longer all refused.** Qwen3.5 27B (served by vLLM with the `qwen3_coder` tool
   parser) answers a screenshot with `computer_click {"x": [125, 965], "clicks": 2}`: the point as a pair in `x`, on
   Qwen's native 0..1000 grid. The tools take integer pixels `x` and `y`, so every such call failed validation and the

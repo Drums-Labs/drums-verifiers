@@ -53,6 +53,8 @@ name = "train"                       # fixed, so a retry or a second launch resu
 seed = 20261116
 max_steps = 64                       # a ceiling; the budget below usually ends the run first
 ckpt_interval = 1                    # a full checkpoint every N steps (27B: about 333 GB and 7 min each on Modal)
+# batch_size = 128                   # samples per step (tasks per step x the recipe's group_size)
+# max_turns = 0                      # model turns per episode; 0 keeps the recipe's env.agent.max_turns (15)
 recipe = "common/prime-rl-drums.toml"  # the prime-rl TOML template, relative to this file
 # On a stop signal (see [drums]): wait up to this long for a checkpoint being written, then stop prime-rl.
 # stop_grace_s = 180
