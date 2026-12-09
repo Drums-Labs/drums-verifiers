@@ -1,6 +1,6 @@
 """templates/modal/serve.py: the vLLM endpoint of a self-hosted deployment. Loaded with a stand-in `modal` module:
-what a deploy serves, the vLLM command (the recipe's parsers, no key on it), the Modal limits (one container, scale
-to zero, a timeout), and `register` (waits until the endpoint answers, then reports it live to the console)."""
+what a deploy serves, the vLLM command (the recipe's parsers, no key on it), the Modal Server's scaling (min / max
+replicas, target and max concurrency, scale to zero), `warm`, and `register` (waits until the endpoint answers, then reports it live to the console)."""
 import importlib.util
 import sys
 from pathlib import Path
@@ -67,14 +67,47 @@ def test_vllm_serves_with_the_recipe_parsers_and_no_key_on_the_command_line(monk
     assert 'tool_call_parser = "qwen3_coder"' in (TEMPLATES / "common" / "eval-inference.toml").read_text()
 
 
-def test_modal_limits_one_container_scale_to_zero_and_a_timeout(monkeypatch):
-    fake, m = load(monkeypatch, extra_cfg='gpu = "H200:2"\nscaledown_min = 5\ntimeout_h = 2')
-    kw = fake.App.return_value.function.call_args.kwargs
-    assert kw["gpu"] == "H200:2" and kw["max_containers"] == 1 and kw["scaledown_window"] == 300 and kw["timeout"] == 7200
+def test_modal_server_scaling_settings(monkeypatch):
+    fake, m = load(monkeypatch, extra_cfg='gpu = "H200:2"\nscaledown_min = 5\nmax_containers = 3\nmin_containers = 1\n'
+                                         'target_concurrency = 12\nmax_concurrency = 48')
+    kw = fake.App.return_value.server.call_args.kwargs
+    assert kw["gpu"] == "H200:2" and kw["max_containers"] == 3 and kw["min_containers"] == 1
+    assert kw["target_concurrency"] == 12 and kw["max_concurrency"] == 48 and kw["scaledown_window"] == 300
+    # the key middleware guards every route; Modal's own proxy auth is off
+    assert kw["unauthenticated"] is True and kw["port"] == 8000 and kw["startup_timeout"] >= 1800
     assert kw["env"]["DRUMS_SERVE_DEPLOYMENT_ID"] == DEP and kw["env"]["HF_HUB_OFFLINE"] == "1"
     fake.Secret.from_name.assert_called_with("drums-serve")
     fake.App.assert_called_with("drums-serve-8a1f2c3d")
+    assert not fake.App.return_value.function.called, "a web function answers 303 after 150 s; the endpoint is a Server"
     assert m.GPUS == 2 and "--tensor-parallel-size 2" in " ".join(m.vllm_command(m.CFG, m.S, m.GPUS))
+    assert "--max-num-seqs 48" in " ".join(m.vllm_command(m.CFG, m.S, m.GPUS))
+
+
+def test_defaults_scale_to_zero_one_replica(monkeypatch):
+    fake, _ = load(monkeypatch)
+    kw = fake.App.return_value.server.call_args.kwargs
+    assert kw["min_containers"] == 0 and kw["max_containers"] == 1 and kw["scaledown_window"] == 900
+
+
+def test_warm_sets_min_containers_without_a_redeploy(monkeypatch):
+    fake, m = load(monkeypatch, extra_cfg="max_containers = 2")
+    assert m.warm(1) == 0
+    fake.Server.from_name.assert_called_with("drums-serve-8a1f2c3d", "Serve")
+    fake.Server.from_name.return_value.update_autoscaler.assert_called_with(min_containers=1)
+    with pytest.raises(SystemExit):
+        m.warm(3)
+
+
+def test_local_health_waits_and_fails_when_vllm_exits(monkeypatch):
+    _, m = load(monkeypatch)
+
+    class Proc:
+        returncode = 1
+
+        def poll(self):
+            return 1
+    with pytest.raises(RuntimeError, match="exited"):
+        m.wait_local_health(Proc(), deadline_s=5, sleep=lambda s: None)
 
 
 def test_wait_ready_polls_until_vllm_answers(monkeypatch):
@@ -91,7 +124,7 @@ def test_wait_ready_polls_until_vllm_answers(monkeypatch):
 
 def test_register_reports_live_with_the_openai_base_url(monkeypatch):
     fake, m = load(monkeypatch)
-    fake.Function.from_name.return_value.get_web_url.return_value = "https://org--drums-serve-8a1f2c3d-serve.modal.run/"
+    fake.Server.from_name.return_value.get_url.return_value = "https://org--drums-serve-8a1f2c3d-serve.us-east.modal.direct/"
     monkeypatch.setenv("DRUMS_CONSOLE_API", "https://console.drums.run/api/w/drums-labs/projects/osworld")
     monkeypatch.setenv("DRUMS_CONSOLE_TOKEN", "drums_sk_x")
     monkeypatch.setenv("DRUMS_SERVE_KEY", "serve-key")
@@ -110,8 +143,8 @@ def test_register_reports_live_with_the_openai_base_url(monkeypatch):
     url, token, body = posted[0]
     assert url == f"https://console.drums.run/api/w/drums-labs/projects/osworld/deployments/{DEP}/status"
     assert token == "drums_sk_x"
-    assert body == {"status": "live", "endpoint_url": "https://org--drums-serve-8a1f2c3d-serve.modal.run/v1"}
-    fake.Function.from_name.assert_called_with("drums-serve-8a1f2c3d", "serve")
+    assert body == {"status": "live", "endpoint_url": "https://org--drums-serve-8a1f2c3d-serve.us-east.modal.direct/v1"}
+    fake.Server.from_name.assert_called_with("drums-serve-8a1f2c3d", "Serve")
     posted.clear()
     assert m.register("stopped", "evaluation done") == 0
     assert posted[0][2] == {"status": "stopped", "reason": "evaluation done"}

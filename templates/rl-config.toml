@@ -106,9 +106,12 @@ weights_volume = "drums-rl-weights"
 runs_volume = "drums-rl-runs"
 
 [serve]
-# templates/modal/serve.py: an OpenAI-compatible vLLM endpoint for the base model or a checkpoint of this run.
+# templates/modal/serve.py: an OpenAI-compatible vLLM endpoint (a Modal Server) for the base model or a checkpoint.
 gpu = "H200:1"                       # a 27B model in bf16 fits on one H200 with room for the 32k context
-max_containers = 1
-scaledown_min = 15                   # scale to zero after this many minutes without a request
-timeout_h = 4                        # a container never lives longer than this
+min_containers = 0                   # replicas kept up; 0 scales to zero (a cold start then takes minutes; callers get 503 until warm)
+max_containers = 1                   # replicas at most
+target_concurrency = 16              # a new replica starts when one holds more requests than this
+max_concurrency = 64                 # requests one replica takes at most (vLLM --max-num-seqs)
+scaledown_min = 15                   # an idle replica stops after this many minutes without a request
+routing_region = "us-east"           # where Modal's proxy runs; put it near the callers
 secret = "drums-serve"               # a Modal Secret with DRUMS_SERVE_KEY, the key callers send

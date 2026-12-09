@@ -370,10 +370,16 @@ python templates/modal/serve.py register                  # waits for /v1/models
 ```
 
 `register` needs `DRUMS_SERVE_KEY` and a console key with `training:write` in the shell. It reports the endpoint
-`https://<...>.modal.run/v1` to the console. The served model name is the deployment id.
+`https://<...>.modal.direct/v1` to the console. The served model name is the deployment id.
 
-- **Limits:** `[serve]` sets the GPU (one H200 by default), one container at most, scale to zero after
-  `scaledown_min` minutes without a request, and a container lifetime of `timeout_h`.
+- **A Modal Server, not a web function.** A Modal web function answers 303 to a request that has not started its
+  response within 150 s; a cold 27B container with 24 waiting requests reaches that (measured: 24 of 96 requests
+  got 303 at 150.7 to 151.8 s). A Server proxies the request for as long as it takes, and answers 503 at once while
+  no replica is up. Callers retry 503 until the model is warm (the Drums eval worker does, for up to 20 minutes).
+- **Scaling:** `[serve]` sets the GPU (one H200 by default), `min_containers` (0 scales to zero), `max_containers`,
+  `target_concurrency` (a new replica starts above it), `max_concurrency` (one replica's limit, also vLLM
+  `--max-num-seqs`) and `scaledown_min`. `python templates/modal/serve.py warm --min 1` keeps a replica up without a
+  redeploy (billed while up); `--min 0` lets it scale to zero again.
 - **Stop it:** `modal app stop drums-serve-<first 8 of the id>`, then
   `python templates/modal/serve.py register --status stopped`.
 
