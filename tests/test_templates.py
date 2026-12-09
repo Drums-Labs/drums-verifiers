@@ -329,3 +329,39 @@ def test_the_meter_bills_memory_as_modal_does(env, monkeypatch):
     assert m3.row["usd"] == pytest.approx(base + 256 * 3.0 * 0.008, rel=1e-3)
     ledger = tmp / "runs" / "spend.jsonl"
     assert R.spent(ledger)[0] == pytest.approx(m.row["usd"] + m2.row["usd"] + m3.row["usd"], rel=1e-3)
+
+
+def _cfg_with(tmp_path, run_lines: str):
+    p = tmp_path / "rl-config.toml"
+    text = (TEMPLATES / "rl-config.toml").read_text().replace("[run]\n", "[run]\n" + run_lines, 1)
+    p.write_text(text)
+    if not (tmp_path / "common").exists():
+        (tmp_path / "common").symlink_to(TEMPLATES / "common")     # [run] recipe is relative to the config
+    return R.load_config(p)
+
+
+def test_run_batch_size_and_max_turns_reach_the_recipe(env):
+    tmp, split, ids = env
+    R.explode_tasks(split, tmp / "json")
+    c = _cfg_with(tmp, "batch_size = 64\nmax_turns = 30\n")
+    t = tomllib.loads(R.render_train(c, ids, tmp / "json"))
+    assert t["orchestrator"]["batch_size"] == 64
+    turns = [line for line in R.render_train(c, ids, tmp / "json").splitlines() if line.startswith("env.agent.max_turns")]
+    assert turns and all(line.split("#")[0].strip().endswith("= 30") for line in turns)
+    _, ev = R.render_eval(c, "/weights/x", ids, tmp / "json", 2, "t", 8)
+    assert "env.agent.max_turns = 30" in ev
+
+
+def test_run_defaults_keep_the_recipe_turns_and_batch(env):
+    tmp, split, ids = env
+    R.explode_tasks(split, tmp / "json")
+    text = R.render_train(cfg(), ids, tmp / "json")
+    assert tomllib.loads(text)["orchestrator"]["batch_size"] == 128
+    assert any(line.startswith("env.agent.max_turns = 15") for line in text.splitlines())
+
+
+@pytest.mark.parametrize("line, match", [("batch_size = 0\n", "batch_size"), ("max_turns = 101\n", "max_turns"),
+                                         ("max_turns = 2.5\n", "max_turns")])
+def test_run_batch_size_and_max_turns_are_checked(tmp_path, line, match):
+    with pytest.raises(ValueError, match=match):
+        _cfg_with(tmp_path, line)

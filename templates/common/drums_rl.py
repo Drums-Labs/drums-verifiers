@@ -53,7 +53,8 @@ def runs_dir() -> Path:
 DEFAULTS = {
     "model": {}, "gpus": {"count": 8, "inference": 2, "trainer": 6, "region": "", "cpu": 32, "memory_gib": 256},
     "drums": {}, "tasks": {"desktops": 128},
-    "run": {"name": "train", "seed": 1, "max_steps": 64, "ckpt_interval": 1, "recipe": "common/prime-rl-drums.toml"},
+    "run": {"name": "train", "seed": 1, "max_steps": 64, "ckpt_interval": 1, "recipe": "common/prime-rl-drums.toml",
+            "batch_size": 128, "max_turns": 0},
     "budget": {"usd": 0, "hours": 0}, "prices": {"cpu_core_hour": 0.0, "memory_gib_hour": 0.0, "box_usd_per_hour": 0},
 }
 
@@ -69,9 +70,31 @@ def load_config(path: str | Path | None = None) -> dict:
         raise ValueError(f"[gpus] inference ({g['inference']}) + trainer ({g['trainer']}) must equal count ({g['count']})")
     if not cfg["model"].get("repo"):
         raise ValueError("[model] repo is required")
+    r = cfg["run"]
+    if not (isinstance(r["batch_size"], int) and r["batch_size"] >= 1):
+        raise ValueError(f"[run] batch_size must be a positive integer (samples per step), not {r['batch_size']!r}")
+    if not (isinstance(r["max_turns"], int) and 0 <= r["max_turns"] <= MAX_TURNS_CEILING):
+        raise ValueError(f"[run] max_turns must be 0 (the recipe's own) or 1 to {MAX_TURNS_CEILING}, not {r['max_turns']!r}")
     cfg["_path"] = str(path)
     cfg["_dir"] = str(path.parent)
     return cfg
+
+
+MAX_TURNS_CEILING = 100
+"""[run] max_turns above this is refused (each turn is a model call and a screenshot; the context window ends it anyway)."""
+MAX_TURNS_LINE = re.compile(r"(?m)^(env\.agent\.max_turns\s*=\s*)\d+")
+
+
+def recipe_text(cfg: dict) -> str:
+    """The recipe, with every `env.agent.max_turns = N` line set to [run] max_turns when that is not 0. The console's
+    run form writes max_turns there, so the run page and the trainer agree on the turn limit."""
+    text = recipe_path(cfg).read_text()
+    turns = int(cfg["run"].get("max_turns") or 0)
+    if turns:
+        text, n = MAX_TURNS_LINE.subn(lambda m: f"{m.group(1)}{turns}", text)
+        if n == 0:
+            raise ValueError(f"[run] max_turns = {turns}, but the recipe {recipe_path(cfg)} has no env.agent.max_turns line")
+    return text
 
 
 PIN_RE = re.compile(r"^drums-verifiers\s*(==\s*\d+\.\d+\.\d+\S*|@\s*git\+https://\S+@[0-9a-f]{40})$")
@@ -155,14 +178,14 @@ def train_values(cfg: dict, ids: list[str], tasks_dir: Path, smoke: bool = False
     return {"MAX_STEPS": 1 if smoke else int(r["max_steps"]), "OUTPUT_DIR": str(runs), "RUN_NAME": name,
             "MODEL": cfg["model"]["repo"], "GPUS": int(g["count"]), "INFER_GPUS": int(g["inference"]),
             "TRAIN_GPUS": int(g["trainer"]), "CKPT_INTERVAL": int(r["ckpt_interval"]),
-            "CONVERSION_DIR": str(runs / "conversion"), "BATCH_SIZE": 8 if smoke else 128,
+            "CONVERSION_DIR": str(runs / "conversion"), "BATCH_SIZE": 8 if smoke else int(r["batch_size"]),
             "MIN_INFLIGHT": 1 if smoke else max(1, (3 * desktops) // 4), "MAX_INFLIGHT": inflight,
             "SEED": int(r["seed"]), "TASKS_DIR": str(tasks_dir), "TASK_IDS": ids,
             "RECORD_PATH": str(runs / name / "drums-record.jsonl")}
 
 
 def render_train(cfg: dict, ids: list[str], tasks_dir: Path, smoke: bool = False) -> str:
-    return render(recipe_path(cfg).read_text(), train_values(cfg, ids, tasks_dir, smoke))
+    return render(recipe_text(cfg), train_values(cfg, ids, tasks_dir, smoke))
 
 
 def render_eval(cfg: dict, model: str, ids: list[str], tasks_dir: Path, k: int, tag: str, inflight: int) -> tuple[str, str]:
@@ -171,7 +194,7 @@ def render_eval(cfg: dict, model: str, ids: list[str], tasks_dir: Path, k: int, 
                  {"OUTPUT_DIR": str(out / "inference"), "MODEL": model, "GPUS": 2})
     ev = (HERE / "eval.toml").read_text()
     marker = next(line for line in ev.splitlines() if line.startswith("# @AGENT_LINES@"))
-    ev = ev.replace(marker, agent_lines(recipe_path(cfg).read_text()).rstrip("\n"))
+    ev = ev.replace(marker, agent_lines(recipe_text(cfg)).rstrip("\n"))
     ev = render(ev, {"MODEL": model, "K": int(k), "OUTPUT_DIR": str(out), "TAG": tag, "INFLIGHT": int(inflight),
                      "TASKS_DIR": str(tasks_dir), "TASK_IDS": ids, "RECORD_PATH": str(out / f"{tag}.jsonl")})
     return inf, ev
