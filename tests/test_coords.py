@@ -42,6 +42,25 @@ def test_floats():
     assert adapt_args("click", args) == (args, []) and adapt_args("click", args)[0] is args
 
 
+def test_string_pair_in_x():
+    """Qwen3.5 4B and 9B (certification 2026-12-09, 50 probes each at the recipe's temperature): {"x": "717, 683"}."""
+    assert adapt_args("click", {"x": "717, 683", "y": 683, "button": "left", "clicks": 1}) == (
+        {"x": 717, "y": 683, "button": "left", "clicks": 1}, ["x_string_pair"])
+    assert adapt_args("click", {"x": "719, 679"}) == ({"x": 719, "y": 679}, ["x_string_pair"])
+    assert adapt_args("move", {"x": "(10, 20)"}) == ({"x": 10, "y": 20}, ["x_string_pair"])
+    assert adapt_args("click", {"x": "10.6, 20"}) == ({"x": 11, "y": 20}, ["x_string_pair", "rounded"])
+    assert json.dumps(adapt_args("click", {"clicks": 1, "x": "717, 683"})[0]) == '{"x": 717, "y": 683, "clicks": 1}'
+
+
+@pytest.mark.parametrize("args", [
+    {"x": "717, 675", "y": 678}, {"x": "717"}, {"x": "1, 2, 3"}, {"x": "a, b"}, {"x": "717, 683", "y": "683"},
+    {"x": "1e3, 2"}, {"x": "inf, 2"}, {"x": ""},
+])
+def test_string_pair_left_alone_when_ambiguous_or_odd(args):
+    out, reasons = adapt_args("click", args)
+    assert out is args and reasons == []
+
+
 def test_drag():
     assert adapt_args("drag", {"x1": [1, 2], "x2": [3, 4]}) == ({"x1": 1, "y1": 2, "x2": 3, "y2": 4}, ["x_pair"])
     want = ({"x1": 1, "y1": 2, "x2": 3, "y2": 4}, ["coordinate_key"])
