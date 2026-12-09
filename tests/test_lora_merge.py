@@ -2,8 +2,10 @@
 module writes nothing."""
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -29,10 +31,13 @@ def test_adapter_modules_refuses_a_half_pair():
         lm.adapter_modules(["model.layers.0.self_attn.q_proj.lora_A.weight"])
 
 
+def _need(name: str):
+    # the lora-merge CI job sets DRUMS_REQUIRE_TORCH: there a missing package fails the test instead of skipping it
+    return importlib.import_module(name) if os.environ.get("DRUMS_REQUIRE_TORCH") else pytest.importorskip(name)
+
+
 def _tiny(tmp_path: Path):
-    torch = pytest.importorskip("torch")
-    transformers = pytest.importorskip("transformers")
-    peft = pytest.importorskip("peft")
+    torch, transformers, peft = _need("torch"), _need("transformers"), _need("peft")
     torch.manual_seed(0)
     cfg = transformers.Qwen3Config(vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=2,
                                    num_attention_heads=4, num_key_value_heads=2, head_dim=8, tie_word_embeddings=False)
