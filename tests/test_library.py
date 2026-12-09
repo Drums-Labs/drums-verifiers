@@ -41,7 +41,7 @@ D1 = ["d1_files_collect", "d1_calc_aggregate", "d1_writer_style"]
 # every pre-D1 family on the apps Drums runs today got lossless params (kept, fix-later and dropped alike)
 PARAMS_FIXED = KEPT + ["writer_bold", "files_concat", "calc_sort", "calc_export_csv", "writer_export_pdf", "multi_calc_to_text",
                        "multi_doc_to_sheet", "multi_sheet_to_doc"]
-# held-out seeds other than 611162, from the C1 pool's seed sweep (runbooks/compare/20261117T0340Z/pool/POOL.md):
+# held-out seeds other than 611162, from an earlier pool review's seed sweep:
 # with 611162 each has one instruction collision (the same wording over different data)
 HELDOUT_SEED = {"calc_aggregate": 611169, "d1_calc_aggregate": 611163}
 
