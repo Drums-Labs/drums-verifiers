@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Task rules: `require_done` and a blocked terminal.** A task can carry `drums_rules` = `{"require_done": bool,
+  "terminal": "allowed" | "blocked"}` in its OSWorld JSON (`drums_verifiers/rules.py`); the Drums eval worker applies
+  the same rules to the same task. Absent, nothing changes. Models can keep acting after the task is done when only the
+  end state is scored: with `require_done` the agent gets a `computer_done` tool, calling it ends the rollout before
+  the next model call (tool calls after it do nothing), and the reward is 1 only when it was called (a valid 0
+  otherwise, also at the turn cap). With `terminal = "blocked"` the key tool refuses ctrl+alt+t, super+t and alt+f2 (and
+  the hybrid style its shell tool) as invalid actions, a setup step removes the terminal shortcuts and launchers and
+  installs a detector hook, and a detector run before the verifier makes any terminal use a valid 0 ("terminal used").
+  `trace.info["drums"]` and the record row carry `rules`, `done_called`, `terminal_used` and `rule_failed`. The factory
+  writes rules into every task with `generate(..., rules=...)` / `build --rules '{...}'`.
 - **A stopped trainer closes its desktops.** The env workers write every desktop they open and close to
   `<run>/drums-desktops.jsonl` (`$DRUMS_DESKTOPS_FILE`). The train command deletes the desktops still open whenever it
   stops: a clean end, a stop signal, a crash, or SIGTERM or SIGINT. `modal app stop` and preemptions now reach the train

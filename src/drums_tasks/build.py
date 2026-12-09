@@ -11,6 +11,9 @@ Writes, in DIR:
 it in its verifier sandbox and refuses a task whose hash it does not have (validate and DrumsEnv upload it). The
 default, `name`, writes the same bytes as before.
 
+--rules '{"require_done": true, "terminal": "blocked"}' writes those task rules into every task (`drums_rules`,
+drums_verifiers/rules.py); the trainer and the Drums eval worker apply them. Absent: no rules (as before).
+
 The same seed and generator version give byte-identical files (checked by `--check`, which builds twice in memory).
 """
 from __future__ import annotations
@@ -27,13 +30,30 @@ from .core import VERIFIER, build_task, canonical, rng_for
 from .upload import bundled_sources, name_by_hash
 from .families import apps, calc, d1, files, hard, hidden, medium, multi, recovery, workflow, writer
 
+
+
+def _parse_rules(rules):
+    """drums_verifiers/rules.py's parse_rules, loaded by path (stdlib only: the package's __init__ needs verifiers)."""
+    import importlib.util
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "drums_verifiers", "rules.py")
+    spec = importlib.util.spec_from_file_location("t6_rules", p)
+    m = sys.modules.get("t6_rules")
+    if m is None:
+        m = sys.modules["t6_rules"] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+    return m.parse_rules({"drums_rules": rules})
+
+
 ALL = {}
 for mod in (calc, writer, files, apps, multi, d1, medium, workflow, hidden, recovery, hard):
     ALL.update(mod.FAMILIES)
 
 
-def generate(seed: int, scale: float = 1.0, only=None, count=None, start=0, verifier_ref: str = "name"):
-    """count: exact variants per family instead of the registered count times scale; start: the first index."""
+def generate(seed: int, scale: float = 1.0, only=None, count=None, start=0, verifier_ref: str = "name", rules=None):
+    """count: exact variants per family instead of the registered count times scale; start: the first index.
+    rules: task rules written into every task as `drums_rules` (drums_verifiers/rules.py); None writes none."""
+    if rules is not None:
+        _parse_rules(rules)                          # refuse a malformed rule here, not on the host
     tasks, sols = [], []
     for fam in sorted(ALL):
         if only and fam not in only:
@@ -46,16 +66,18 @@ def generate(seed: int, scale: float = 1.0, only=None, count=None, start=0, veri
             t, s = build_task(spec, tid, seed)
             if verifier_ref == "hash":
                 t = name_by_hash(t, bundled_sources())
+            if rules is not None:
+                t = {**t, "drums_rules": dict(rules)}
             tasks.append(t)
             sols.append(s)
     return tasks, sols
 
 
-def write(out: str, seed: int, scale: float, only=None, count=None, start=0, verifier_ref: str = "name") -> dict:
+def write(out: str, seed: int, scale: float, only=None, count=None, start=0, verifier_ref: str = "name", rules=None) -> dict:
     if verifier_ref not in ("name", "hash"):
         raise ValueError(f"verifier_ref {verifier_ref!r}: name or hash")
     os.makedirs(out, exist_ok=True)
-    tasks, sols = generate(seed, scale, only, count, start, verifier_ref)
+    tasks, sols = generate(seed, scale, only, count, start, verifier_ref, rules)
     files = {"tasks.jsonl": b"".join(canonical(t) + b"\n" for t in tasks),
              "solutions.jsonl": b"".join(canonical(s) + b"\n" for s in sols)}
     here = os.path.dirname(os.path.abspath(__file__))
@@ -76,6 +98,8 @@ def write(out: str, seed: int, scale: float, only=None, count=None, start=0, ver
              "phrasing": "templates (no language model: none configured for this program)"}
     if count is not None or start:
         index.update(count=count, start=start)
+    if rules is not None:
+        index["rules"] = dict(rules)
     with open(os.path.join(out, "index.json"), "w") as f:
         json.dump(index, f, indent=1, sort_keys=True)
         f.write("\n")
@@ -91,12 +115,15 @@ def main(argv=None):
     ap.add_argument("--check", action="store_true", help="build twice and fail on any byte difference")
     ap.add_argument("--verifier-ref", choices=("name", "hash"), default="name",
                     help="hash: tasks also name the verifier by sha256 (run in drumsd's verifier sandbox)")
+    ap.add_argument("--rules", default=None,
+                    help='task rules for every task, JSON: {"require_done": true, "terminal": "blocked"}')
     a = ap.parse_args(argv)
     only = set(a.families.split(",")) if a.families else None
-    idx = write(a.out, a.seed, a.scale, only, verifier_ref=a.verifier_ref)
+    rules = json.loads(a.rules) if a.rules else None
+    idx = write(a.out, a.seed, a.scale, only, verifier_ref=a.verifier_ref, rules=rules)
     if a.check:
         tmp = a.out.rstrip("/") + ".check"
-        idx2 = write(tmp, a.seed, a.scale, only, verifier_ref=a.verifier_ref)
+        idx2 = write(tmp, a.seed, a.scale, only, verifier_ref=a.verifier_ref, rules=rules)
         shutil.rmtree(tmp)
         if idx2["sha256"] != idx["sha256"]:
             print("NOT deterministic:", idx["sha256"], idx2["sha256"], file=sys.stderr)
