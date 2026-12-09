@@ -319,6 +319,25 @@ A Modal retry, or a later launch, of a run whose console run has ended does not 
 Run bef5b925 (2026-12-08) is why this exists. Its console run reached its cap at 15:46:52Z. Afterwards the trainer
 retried refused episodes on 8 x H200 for 1 h 48 min, until the GPU ledger stopped it (about $86 spent for nothing).
 
+### Desktops are closed when the trainer stops
+
+Every desktop an env worker opens or closes is written to `<run>/drums-desktops.jsonl`. Whenever the train command
+stops, it deletes the desktops still open in that file, so you do not pay for idle desktops until their lease ends:
+
+- **A clean end, a stop signal, a budget stop or a crash of prime-rl.** The desktops are closed after prime-rl exits.
+- **SIGTERM or SIGINT** (`modal app stop`, a preemption, Ctrl-C). The Modal function passes the signal to the train
+  command. The train command gives prime-rl 8 s, closes the desktops, and exits with 128 plus the signal number. It
+  does not close the trainer run, so a retry after a preemption goes on from the last complete checkpoint.
+- **A retried or relaunched attempt** first closes what an earlier attempt left open.
+- **SIGKILL, or a container that dies.** The train command cannot act. The trainer run is opened with
+  `release_after_s` (`[run] release_after_s`, 120 s by default). A gateway that supports it marks the run `lost` and
+  closes its desktops once it has heard nothing for that long. A small heartbeat goes every `release_after_s / 6`, so
+  a live trainer never comes close. If a retry finds its trainer run already lost, it opens a new trainer run for the
+  same console run.
+
+Run 3 (2026-12-08) is why this exists. An attempt was hard-stopped at 01:20Z, and its 32 desktops stayed leased, with
+about 22 minutes left on their idle lease, until they were deleted by hand.
+
 ## Reporting to the Drums console
 
 A run queued in the Drums console gets a generated `rl-config.toml` with `[drums] training_run_id` and
