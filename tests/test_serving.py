@@ -60,7 +60,7 @@ def test_vllm_serves_with_the_recipe_parsers_and_no_key_on_the_command_line(monk
     assert cmd[:3] == ["/app/.venv/bin/vllm", "serve", "Qwen/Qwen3.5-27B"]
     for flag in ("--served-model-name " + DEP, "--tool-call-parser qwen3_coder", "--reasoning-parser qwen3",
                  "--enable-auto-tool-choice", "--max-model-len 32768", "--tensor-parallel-size 1",
-                 "--revision " + m.CFG["model"]["revision"]):
+                 "--revision " + m.CFG["model"]["revision"], "--middleware serve_auth.require_key"):
         assert flag in j
     assert "api-key" not in j and "--revision" not in " ".join(m.vllm_command(m.CFG, {**m.S, "model": "step_3", "path": "/runs/x"}, 1))
     # the record of the training recipe: the same parsers
@@ -72,7 +72,7 @@ def test_modal_limits_one_container_scale_to_zero_and_a_timeout(monkeypatch):
     kw = fake.App.return_value.function.call_args.kwargs
     assert kw["gpu"] == "H200:2" and kw["max_containers"] == 1 and kw["scaledown_window"] == 300 and kw["timeout"] == 7200
     assert kw["env"]["DRUMS_SERVE_DEPLOYMENT_ID"] == DEP and kw["env"]["HF_HUB_OFFLINE"] == "1"
-    fake.Secret.from_name.assert_called_with("drums-serve", required_keys=["DRUMS_SERVE_KEY"])
+    fake.Secret.from_name.assert_called_with("drums-serve")
     fake.App.assert_called_with("drums-serve-8a1f2c3d")
     assert m.GPUS == 2 and "--tensor-parallel-size 2" in " ".join(m.vllm_command(m.CFG, m.S, m.GPUS))
 
