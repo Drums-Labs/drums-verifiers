@@ -1,0 +1,259 @@
+"""Task rules (rules.py): require_done and a blocked terminal, offline. The eval worker in the drums monorepo keeps the
+same names, sentences and scripts (its test pins SCRIPTS_SHA256 too)."""
+import asyncio
+import os
+import shutil
+import subprocess
+import types
+
+import pytest
+from mcp import Client
+from mcp.server.mcpserver import MCPServer
+
+from drums_verifiers import actions as A
+from drums_verifiers import rules as R
+from drums_verifiers import sdk
+from drums_verifiers.taskset import SYSTEM_PROMPT, DrumsTask, DrumsTaskData, system_prompt
+from drums_verifiers.tools import ComputerConfig, ComputerToolset, DrumsState, HybridToolset
+
+SCRIPTS_SHA256 = "08ff82e4904b76c758225f51381c7a865e4cb1bd82eeac86bc479d70b11ec7bc"
+
+BOTH = {"require_done": True, "terminal": "blocked"}
+
+
+# --- parsing ---------------------------------------------------------------------------------------------------------
+
+def test_absent_rules_are_none_and_bad_rules_are_refused():
+    assert R.parse_rules({"id": "x"}) is None and R.parse_rules(None) is None
+    assert R.parse_rules({"drums_rules": {}}) == R.Rules()
+    assert R.parse_rules({"drums_rules": BOTH}) == R.Rules(require_done=True, terminal_blocked=True)
+    assert R.parse_rules({"drums_rules": {"terminal": "allowed"}}) == R.Rules()
+    for bad in ([], {"require_done": "yes"}, {"terminal": "off"}, {"done": True}):
+        with pytest.raises(R.RulesError):
+            R.parse_rules({"drums_rules": bad})
+
+
+def test_terminal_shortcuts():
+    for keys in (["ctrl", "alt", "t"], ["alt", "ctrl", "T"], ["control", "option", "t"], ["win", "t"], ["super", "t"],
+                 ["alt", "f2"], ["ctrl", "alt", "shift", "t"]):
+        assert R.terminal_key(keys), keys
+    for keys in (["ctrl", "t"], ["ctrl", "shift", "t"], ["alt", "t"], ["f2"], ["ctrl", "s"], ["enter"]):
+        assert not R.terminal_key(keys), keys
+
+
+def test_setup_step_is_appended_once_and_only_for_a_blocked_terminal():
+    task = {"id": "x", "config": [{"type": "sleep", "parameters": {"seconds": 1}}], "evaluator": {}}
+    assert R.with_rule_setup(task) is task
+    done_only = {**task, "drums_rules": {"require_done": True}}
+    assert R.with_rule_setup(done_only) is done_only
+    blocked = {**task, "drums_rules": BOTH}
+    out = R.with_rule_setup(blocked)
+    assert out is not blocked and blocked["config"] == task["config"]            # the input is not changed
+    assert out["config"][:-1] == task["config"]
+    assert out["config"][-1] == {"type": "execute", "parameters": {"command": ["bash", "-c", R.TERMINAL_SETUP_SCRIPT],
+                                                                     "shell": False}}
+    assert R.with_rule_setup(out) is out                                          # already there: not twice
+    assert "sudo" not in R.TERMINAL_SETUP_SCRIPT                                   # never a root (provisioning) step
+    assert len(R.TERMINAL_SETUP_SCRIPT) <= 8192 and len(R.TERMINAL_DETECT_SCRIPT) <= 8192   # drumsd's argv limit
+
+
+def test_detector_output():
+    assert R.parse_detect("drums-terminal: none\n") == []
+    assert R.parse_detect("x\ndrums-terminal: shell history\n") == ["shell", "history"]
+    assert R.parse_detect("") == ["no_report"] and R.parse_detect(None) == ["no_report"]
+
+
+def test_scripts_are_pinned():
+    # the eval worker's test (services/evals/test/task-rules.test.ts) pins the same hash
+    assert R.scripts_sha256() == SCRIPTS_SHA256
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="no bash")
+def test_scripts_detect_an_interactive_shell_history_and_a_deleted_marker(tmp_path):
+    env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "TERM": "dumb"}
+
+    def sh(script, *a):
+        return subprocess.run(["bash", "-c", script, *a], env=env, capture_output=True, text=True, timeout=60)
+
+    def detect():
+        r = sh(R.TERMINAL_DETECT_SCRIPT)
+        assert r.returncode == 0, r.stderr
+        return R.parse_detect(r.stdout)
+
+    (tmp_path / ".bash_history").write_text("ls\n")
+    assert sh(R.TERMINAL_SETUP_SCRIPT).returncode == 0
+    assert "drums-terminal-rule" in (tmp_path / ".bashrc").read_text()
+    assert sh(R.TERMINAL_SETUP_SCRIPT).returncode == 0                        # a reset runs it again: one hook
+    assert (tmp_path / ".bashrc").read_text().count("drums-terminal-rule") == 1
+    assert detect() == []
+    sh("python3 -c 'print(1)' >/dev/null; ls >/dev/null")                     # non-interactive commands: not a terminal
+    assert detect() == []
+    subprocess.run(["bash", "-i", "-c", "true"], env=env, capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+    assert "shell" in detect()
+    (tmp_path / ".cache" / "drums" / "terminal-used").write_text("")
+    with open(tmp_path / ".bash_history", "a") as f:
+        f.write("libreoffice --headless --convert-to csv a.xlsx\n")
+    assert detect() == ["history"]
+    (tmp_path / ".cache" / "drums" / "terminal-used").unlink()
+    assert "marker" in detect()
+
+
+# --- the tools -------------------------------------------------------------------------------------------------------
+
+class FakeEnv:
+    def __init__(self):
+        self.code = []
+
+    def step(self, action):
+        self.code.append(action["code"])
+        return {"result": {"returncode": 0}}
+
+    def screenshot(self):
+        return bytes.fromhex("89504e470d0a1a0a0000000d49484452") + (1280).to_bytes(4, "big") + (720).to_bytes(4, "big")
+
+
+def toolset(rules=None, cls=ComputerToolset, **cfg):
+    ts = cls(ComputerConfig(pause_s=0, **cfg))
+    ts.state_obj = DrumsState()
+
+    async def pull():
+        return ts.state_obj
+    ts._pull_state = pull
+    ts.env, ts.screen, ts.transcript_on, ts.frames = FakeEnv(), (1920, 1080), True, None
+    osw = {"id": "x", **({"drums_rules": rules} if rules is not None else {})}
+    ts.rules = R.parse_rules(osw) or R.Rules()      # what setup_task reads from the task
+    mcp = MCPServer("computer")
+    ts.register(mcp)
+    return ts, mcp
+
+
+async def call(mcp, name, args):
+    async with Client(mcp) as c:
+        r = await c.call_tool(name, args)
+    return r.content[0].text
+
+
+def names(mcp):
+    return [t.name for t in asyncio.run(mcp.list_tools())]
+
+
+@pytest.mark.parametrize("coordinates", ["pixels", "relative_1000"])
+def test_done_tool_only_with_the_rule(coordinates):
+    assert "done" not in names(toolset(coordinates=coordinates)[1])
+    assert "done" not in names(toolset({"terminal": "blocked"}, coordinates=coordinates)[1])
+    ts, mcp = toolset({"require_done": True}, coordinates=coordinates)
+    tools = {t.name: t for t in asyncio.run(mcp.list_tools())}
+    assert "done" in tools and tools["done"].description == R.DONE_DESCRIPTION
+    assert tools["done"].input_schema.get("properties") in ({}, None)
+
+
+def test_done_ends_the_actions(monkeypatch):
+    monkeypatch.setattr(A, "observation", lambda png, obs: png)
+    ts, mcp = toolset({"require_done": True})
+    assert asyncio.run(call(mcp, "click", {"x": 5, "y": 5})) == "click(5, 5, left, 1): done."
+    assert asyncio.run(call(mcp, "done", {})) == R.DONE_TEXT
+    assert ts.state_obj.done_called is True
+    assert asyncio.run(call(mcp, "key", {"keys": "ctrl+s"})) == R.AFTER_DONE_TEXT   # a call after done does nothing
+    assert len(ts.env.code) == 1
+    assert [e["tool"] for e in ts.state_obj.transcript] == ["computer_click", "computer_done", "computer_key"]
+
+
+@pytest.mark.parametrize("cls", [ComputerToolset, HybridToolset])
+def test_terminal_shortcut_refused_only_when_blocked(cls, monkeypatch):
+    monkeypatch.setattr(A, "observation", lambda png, obs: png)
+    ts, mcp = toolset(cls=cls)
+    assert asyncio.run(call(mcp, "key", {"keys": "ctrl+alt+t"})) == "key('ctrl+alt+t'): done."
+    ts, mcp = toolset({"terminal": "blocked"}, cls=cls)
+    out = asyncio.run(call(mcp, "key", {"keys": "ctrl+alt+t"}))
+    assert out == "Invalid action: this task must be done without a terminal; key('ctrl+alt+t') is not allowed"
+    assert asyncio.run(call(mcp, "key", {"keys": "super+t"})).startswith("Invalid action: this task must be done without")
+    assert asyncio.run(call(mcp, "key", {"keys": "ctrl+s"})) == "key('ctrl+s'): done."
+    assert ts.env.code == ["pyautogui.hotkey('ctrl', 's')"] and ts.state_obj.invalid_actions == 2
+    if cls is HybridToolset:
+        assert asyncio.run(call(mcp, "shell", {"command": "ls"})).startswith("Invalid action: this task must be done")
+
+
+# --- the prompt and the reward ---------------------------------------------------------------------------------------
+
+def test_prompt_with_done():
+    plain = system_prompt("drums", (1280, 720))
+    assert plain == SYSTEM_PROMPT.format(w=1280, h=720)
+    assert system_prompt("drums", (1280, 720), rules=R.Rules(terminal_blocked=True)) == plain
+    done = system_prompt("drums", (1280, 720), rules=R.Rules(require_done=True))
+    assert done == plain.replace("When the task is complete, reply with a short message and no tool call.", R.DONE_SENTENCE)
+    assert done.endswith("When the task is complete, call computer_done; the task counts only if you call it.")
+    assert system_prompt("hybrid", (1280, 720), rules=R.Rules(require_done=True)).endswith(R.DONE_SENTENCE)
+
+
+class FakeVerify:
+    def __init__(self, score, detect="drums-terminal: none"):
+        self.score, self.detect, self.steps = score, detect, []
+
+    def step(self, action):
+        self.steps.append(action)
+        return {"result": {"returncode": 0, "output": self.detect + "\n"}}
+
+    def verify(self, strict=False):
+        return types.SimpleNamespace(env_id="e1", episode=1, task_id="x", valid=True, verdict="valid", bad_gates=[],
+                                     score=self.score, checker_error=None)
+
+
+def score(monkeypatch, rules, *, done=False, score=1.0, detect="drums-terminal: none"):
+    env = FakeVerify(score, detect)
+    monkeypatch.setattr(sdk, "env", lambda *a, **k: env)
+    osw = {"id": "x", **({"drums_rules": rules} if rules is not None else {})}
+    task = DrumsTask(DrumsTaskData(prompt=None, osworld=osw, drums_env_id="e1"))
+    metrics = {}
+    trace = types.SimpleNamespace(state=DrumsState(done_called=done), info={},
+                                  record_metric=lambda k, v: metrics.__setitem__(k, v), drop=lambda r: None)
+    reward = asyncio.run(task.task_success(trace))
+    return reward, trace.info["drums"], env.steps, metrics
+
+
+def test_reward_without_rules_is_unchanged(monkeypatch):
+    reward, info, steps, _ = score(monkeypatch, None)
+    assert reward == 1.0 and steps == [] and "done_called" not in info and "rules" not in info
+
+
+def test_require_done_gates_the_reward(monkeypatch):
+    reward, info, _, m = score(monkeypatch, {"require_done": True}, done=False)
+    assert reward == 0.0 and info["done_called"] is False and info["rule_failed"] == "done not called"
+    assert info["score"] == 1.0 and m["drums_done_called"] == 0.0              # the checker's own score is kept
+    reward, info, _, _ = score(monkeypatch, {"require_done": True}, done=True)
+    assert reward == 1.0 and info["done_called"] is True and "rule_failed" not in info
+    assert score(monkeypatch, {"require_done": True}, done=True, score=0.0)[0] == 0.0
+
+
+def test_terminal_use_scores_zero(monkeypatch):
+    reward, info, steps, m = score(monkeypatch, {"terminal": "blocked"}, detect="drums-terminal: shell process")
+    assert reward == 0.0 and info["terminal_used"] == ["shell", "process"] and info["rule_failed"] == R.TERMINAL_USED
+    assert steps == [R.detect_step()] and m["drums_terminal_used"] == 1.0
+    reward, info, _, _ = score(monkeypatch, {"terminal": "blocked"})
+    assert reward == 1.0 and info["terminal_used"] == []
+
+
+def test_done_in_the_reply_at_the_turn_cap_counts():
+    data = DrumsTaskData(prompt=None, osworld={"id": "x", "drums_rules": {"require_done": True}}, drums_turn_cap=3)
+    task = DrumsTask(data)
+    call_ = lambda n: types.SimpleNamespace(name=n)                              # noqa: E731
+    trace = types.SimpleNamespace(state=DrumsState(), num_turns=2)
+    resp = types.SimpleNamespace(message=types.SimpleNamespace(tool_calls=[call_("computer_click"), call_("computer_done")]))
+    assert task.turn_cap(resp, trace) is True and trace.state.done_called is True
+    trace = types.SimpleNamespace(state=DrumsState(), num_turns=1)
+    assert task.turn_cap(resp, trace) is False and trace.state.done_called is False
+    assert task.done_called(types.SimpleNamespace(state=DrumsState(done_called=True))) is True
+
+
+# --- the factory -----------------------------------------------------------------------------------------------------
+
+def test_factory_writes_rules_into_every_task(tmp_path):
+    from drums_tasks.build import generate, write
+    plain, _ = generate(1, only={"files_rename"}, count=2)
+    tasks, _ = generate(1, only={"files_rename"}, count=2, rules=BOTH)
+    assert all("drums_rules" not in t for t in plain)
+    assert [t["drums_rules"] for t in tasks] == [BOTH, BOTH]
+    assert [{k: v for k, v in t.items() if k != "drums_rules"} for t in tasks] == plain   # nothing else changes
+    with pytest.raises(ValueError, match="drums_rules.terminal"):      # build.py loads rules.py by path
+        generate(1, only={"files_rename"}, count=1, rules={"terminal": "sometimes"})
+    idx = write(str(tmp_path), 1, 1.0, only={"files_rename"}, count=1, rules=BOTH)
+    assert idx["rules"] == BOTH
