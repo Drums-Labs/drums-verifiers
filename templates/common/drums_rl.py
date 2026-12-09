@@ -54,7 +54,10 @@ DEFAULTS = {
     "model": {}, "gpus": {"count": 8, "inference": 2, "trainer": 6, "region": "", "cpu": 32, "memory_gib": 256},
     "drums": {}, "tasks": {"desktops": 128},
     "run": {"name": "train", "seed": 1, "max_steps": 64, "ckpt_interval": 1, "recipe": "common/prime-rl-drums.toml",
-            "batch_size": 128, "max_turns": 0},
+            "batch_size": 128, "max_turns": 0, "method": "rl", "adapter": "full"},
+    "lora": {"rank": 16, "alpha": 32.0, "lr": 3e-5},
+    "sft": {"data": "sft", "lr": 1e-5, "batch_size": 16, "seq_len": 32768, "recipe": "common/prime-rl-sft.toml",
+            "renderer": "qwen3.5", "vision": True},
     "budget": {"usd": 0, "hours": 0}, "prices": {"cpu_core_hour": 0.0, "memory_gib_hour": 0.0, "box_usd_per_hour": 0},
 }
 
@@ -75,9 +78,67 @@ def load_config(path: str | Path | None = None) -> dict:
         raise ValueError(f"[run] batch_size must be a positive integer (samples per step), not {r['batch_size']!r}")
     if not (isinstance(r["max_turns"], int) and 0 <= r["max_turns"] <= MAX_TURNS_CEILING):
         raise ValueError(f"[run] max_turns must be 0 (the recipe's own) or 1 to {MAX_TURNS_CEILING}, not {r['max_turns']!r}")
+    if r["method"] not in METHODS:
+        raise ValueError(f"[run] method must be one of {METHODS}, not {r['method']!r}")
+    if r["adapter"] not in ADAPTERS:
+        raise ValueError(f"[run] adapter must be one of {ADAPTERS}, not {r['adapter']!r}")
+    lo = cfg["lora"]
+    if not (isinstance(lo["rank"], int) and 1 <= lo["rank"] <= 256):
+        raise ValueError(f"[lora] rank must be 1 to 256, not {lo['rank']!r}")
     cfg["_path"] = str(path)
     cfg["_dir"] = str(path.parent)
     return cfg
+
+
+METHODS = ("rl", "sft")
+"""[run] method: `rl` (GRPO on Drums desktops, the default) or `sft` (supervised, on rows drums_sft.py wrote)."""
+ADAPTERS = ("full", "lora")
+"""[run] adapter: `full` trains every weight; `lora` trains low-rank adapters on a frozen base ([lora] rank/alpha/lr).
+LoRA needs prime-rl's filesystem weight broadcast (vLLM loads adapters from disk), so the recipe's nccl broadcast is
+switched for it."""
+
+
+def lora_rl_text(text: str, cfg: dict) -> str:
+    """The RL recipe with LoRA on: [trainer.model.lora], the LoRA learning rate, vLLM adapters on, filesystem
+    broadcast. Each edit must find its line, so a recipe that changed shape fails loudly instead of training full."""
+    lo = cfg["lora"]
+    edits = [
+        (r'(?m)^(\[weight_broadcast\]\s*\ntype\s*=\s*)"nccl"', r'\1"filesystem"'),
+        (r"(?m)^(\[trainer\.optim\][^\[]*?\nlr\s*=\s*)[0-9.eE+-]+", rf"\g<1>{lo['lr']}"),
+        (r"(?m)^(\[inference\.vllm\]\s*\n)", rf"\1enable_lora = true\nmax_lora_rank = {max(16, lo['rank'])}\n"),
+    ]
+    for pat, rep in edits:
+        text, n = re.subn(pat, rep, text, count=1)
+        if n != 1:
+            raise ValueError(f"[run] adapter = lora: the recipe has no line for {pat!r}")
+    return text + f"\n[trainer.model.lora]\nrank = {lo['rank']}\nalpha = {float(lo['alpha'])}\n"
+
+
+def lora_sft_text(text: str, cfg: dict) -> str:
+    lo = cfg["lora"]
+    text, n = re.subn(r'(?m)^(lr\s*=\s*)[0-9.eE+-]+', rf"\g<1>{lo['lr']}", text, count=1)
+    if n != 1:
+        raise ValueError("[run] adapter = lora: the SFT recipe has no lr line")
+    return text + f"\n[model.lora]\nrank = {lo['rank']}\nalpha = {float(lo['alpha'])}\n"
+
+
+def sft_values(cfg: dict) -> dict:
+    runs, g, r, sf = runs_dir(), cfg["gpus"], cfg["run"], cfg["sft"]
+    data = Path(sf["data"])
+    data = data if data.is_absolute() else runs / data
+    return {"MAX_STEPS": int(r["max_steps"]), "OUTPUT_DIR": str(runs), "RUN_NAME": r["name"], "MODEL": cfg["model"]["repo"],
+            "GPUS": int(g["count"]), "CKPT_INTERVAL": int(r["ckpt_interval"]), "LR": float(sf["lr"]),
+            "DATA_DIR": str(data), "BATCH_SIZE": int(sf["batch_size"]), "SEQ_LEN": int(sf["seq_len"]),
+            "SEED": int(r["seed"]), "RENDERER": str(sf["renderer"])}
+
+
+def render_sft(cfg: dict) -> str:
+    p = Path(cfg["sft"]["recipe"])
+    text = (p if p.is_absolute() else Path(cfg["_dir"]) / p).read_text()
+    vlm = "[model.vlm]\nfreeze_vision_encoder = true" if cfg["sft"].get("vision", True) else ""
+    text = text.replace("# @VLM_LINES@", vlm)
+    text = render(text, sft_values(cfg))
+    return lora_sft_text(text, cfg) if cfg["run"]["adapter"] == "lora" else text
 
 
 MAX_TURNS_CEILING = 100
@@ -185,7 +246,8 @@ def train_values(cfg: dict, ids: list[str], tasks_dir: Path, smoke: bool = False
 
 
 def render_train(cfg: dict, ids: list[str], tasks_dir: Path, smoke: bool = False) -> str:
-    return render(recipe_text(cfg), train_values(cfg, ids, tasks_dir, smoke))
+    text = render(recipe_text(cfg), train_values(cfg, ids, tasks_dir, smoke))
+    return lora_rl_text(text, cfg) if cfg["run"].get("adapter") == "lora" else text
 
 
 def render_eval(cfg: dict, model: str, ids: list[str], tasks_dir: Path, k: int, tag: str, inflight: int) -> tuple[str, str]:
@@ -1323,11 +1385,20 @@ class StopWatch:
 
 def cmd_train(cfg: dict, a) -> int:
     run_dir = runs_dir() / cfg["run"]["name"]
-    ids, tdir = tasks("train")
-    p = write_toml(render_train(cfg, ids, tdir), runs_dir() / "configs" / "train.toml")
-    check_harness(p.read_text())
+    if cfg["run"]["method"] == "sft":
+        # supervised: no desktops and no rollouts; the rows are on the runs volume ([sft] data, from drums_sft.py)
+        data = Path(sft_values(cfg)["DATA_DIR"])
+        if not any(data.glob("*.jsonl")):
+            raise SystemExit(f"[sft] data = {data}: no rows there (write them with drums_sft.py)")
+        p = write_toml(render_sft(cfg), runs_dir() / "configs" / "train.toml")
+        entry = "sft"
+    else:
+        ids, tdir = tasks("train")
+        p = write_toml(render_train(cfg, ids, tdir), runs_dir() / "configs" / "train.toml")
+        check_harness(p.read_text())
+        entry = "rl"
     with Reporter(cfg, run_dir, run_dir / "drums-record.jsonl") as rep:
-        rc = _train(cfg, a, run_dir, p, rep)
+        rc = _train(cfg, a, run_dir, p, rep) if entry == "rl" else _train(cfg, a, run_dir, p, rep, entry)
         stopped = run_dir / "STOPPED"
         info = json.loads(stopped.read_text()) if stopped.exists() else {}
         rep.close(info.get("status") or "completed", info.get("reason") or "the train command finished")
@@ -1341,7 +1412,7 @@ def write_stopped(run_dir: Path, reason: str, status: str | None = None) -> None
                                                  **({"status": status} if status else {})}) + "\n")
 
 
-def _train(cfg: dict, a, run_dir: Path, p: Path, rep: Reporter | None = None) -> int:
+def _train(cfg: dict, a, run_dir: Path, p: Path, rep: Reporter | None = None, entry: str = "rl") -> int:
     probe = Meter(cfg, "train", *gpu_kind(cfg))
     reason = probe.over()
     if reason:
@@ -1374,7 +1445,7 @@ def _train(cfg: dict, a, run_dir: Path, p: Path, rep: Reporter | None = None) ->
         handlers = {s: signal.signal(s, on_signal) for s in (signal.SIGTERM, signal.SIGINT)}
     try:
         with Meter(cfg, "train", *gpu_kind(cfg), limits=True) as m, watch:
-            rc = run_stoppable(UV_RUN + ["rl", "@", str(p), *args, *a.extra], m, watch)
+            rc = run_stoppable(UV_RUN + [entry, "@", str(p), *args, *a.extra], m, watch)
     except Interrupted as e:
         for s in handlers:
             signal.signal(s, signal.SIG_IGN)    # a second signal must not cut the release short
@@ -1398,7 +1469,7 @@ def _train(cfg: dict, a, run_dir: Path, p: Path, rep: Reporter | None = None) ->
         write_stopped(run_dir, m.reason)
         return 0                              # a budget stop is the end of the run, not a failure to retry
     if rc != 0:
-        raise SystemExit(f"rl exited {rc}; logs under {run_dir}/logs (a retry resumes from the last complete checkpoint)")
+        raise SystemExit(f"{entry} exited {rc}; logs under {run_dir}/logs (a retry resumes from the last complete checkpoint)")
     return 0
 
 
@@ -1471,6 +1542,13 @@ def cmd_export(cfg: dict, a) -> Path:
     # outside the checkpoint dir: keep_last rotates old step dirs away, an export inside one would go with it
     out = runs_dir() / "exports" / cfg["run"]["name"] / step.name
     out.parent.mkdir(parents=True, exist_ok=True)
+    if cfg["run"].get("adapter") == "lora":
+        # a PEFT adapter (adapter_model.safetensors + adapter_config.json), served on the base with vLLM --enable-lora
+        lo = cfg["lora"]
+        sh(UV_RUN + ["python", str(HERE / "drums_lora_export.py"), str(step), str(out), "--rank", str(lo["rank"]),
+                     "--alpha", str(lo["alpha"]), "--base", cfg["model"]["repo"]])
+        print(f"[drums_rl] exported the LoRA adapter of {step} -> {out}", flush=True)
+        return out
     sh(UV_RUN + ["python", "tools/convert_dcp_to_bf16.py", str(step), str(out), "--workers", "2", "--overwrite"])
     complete_export(out, snapshot_dir(cfg))
     print(f"[drums_rl] exported {step} -> {out}", flush=True)
