@@ -650,6 +650,47 @@ def episode_body(step: int, pick: str, e: dict, sampled: int) -> dict | None:
     }
 
 
+def run_label(cfg: dict) -> str | None:
+    """The label every desktop of a console training run carries, from the train command and its side commands
+    (scan, evaluate) alike: `[drums] run_label` when set, else run-<first 8 of the console run id>. The console counts a
+    run's desktops by the labels of its trainer runs (training_run_labels), so a side command's desktops count only when
+    they carry the same label as the train command's gateway run. None without a training run."""
+    explicit = str(cfg.get("drums", {}).get("run_label") or "").strip()
+    if explicit:
+        return explicit[:120]
+    run_id = str(cfg.get("drums", {}).get("training_run_id") or os.environ.get("DRUMS_TRAINING_RUN_ID") or "").strip()
+    return f"run-{run_id.replace('-', '')[:8]}" if run_id else None
+
+
+class side_command_label:
+    """`with side_command_label(cfg):` around a scan or an evaluation: its desktops carry the run's label (run_label),
+    sent by drums_verifiers.sdk as X-Drums-Run-Label on every create, so they are metered to the console run. Opens no
+    gateway run (a run opened here and never heartbeated would be marked lost and stop the later train). Only for
+    desktops from the gateway the run reports to; a no-op without a training run."""
+
+    def __init__(self, cfg: dict):
+        self.label = run_label(cfg)
+        report = (os.environ.get("DRUMS_REPORT_URL") or os.environ.get("DRUMS_URL") or "").rstrip("/")
+        desktops = (os.environ.get("DRUMS_URL") or "").rstrip("/")
+        self.on = bool(self.label and desktops and desktops == report)
+        self._prev: str | None = None
+
+    def __enter__(self):
+        if self.on:
+            self._prev = os.environ.get("DRUMS_RUN_LABEL")
+            os.environ["DRUMS_RUN_LABEL"] = self.label
+            print(f"[drums_rl] this command's desktops carry the run label {self.label}", flush=True)
+        return self
+
+    def __exit__(self, *exc):
+        if self.on:
+            if self._prev is None:
+                os.environ.pop("DRUMS_RUN_LABEL", None)
+            else:
+                os.environ["DRUMS_RUN_LABEL"] = self._prev
+        return False
+
+
 class Reporter:
     """Opens a gateway trainer run linked to the console training run, heartbeats the last complete checkpoint's step
     and prime-rl's own per-step figures (trainer_steps; before the first step, the newest scored traces) once a minute, and closes it when the train command ends cleanly.
@@ -786,7 +827,7 @@ class Reporter:
         r = self.cfg["run"]
         body = {"kind": "training", "name": f"{r['name']} ({self.cfg['model']['repo']})"[:120], "training_run_id": self.run_id,
                 "model": self.cfg["model"]["repo"], "trainer": "prime-rl", "total_steps": int(r["max_steps"]),
-                "desktops_provisioned": int(self.cfg["tasks"]["desktops"]),
+                "desktops_provisioned": int(self.cfg["tasks"]["desktops"]), "label": run_label(self.cfg),
                 "config": {"revision": self.cfg["model"].get("revision"), "drums_verifiers": self.cfg.get("image", {}).get("drums_verifiers")}}
         opened = self._call("POST", "/v1/runs", body, key=f"drums-rl-{self.run_id}")
         self.id = (opened or {}).get("id")
@@ -1209,7 +1250,7 @@ def cmd_evaluate(cfg: dict, a) -> dict:
     out = runs_dir() / "eval" / a.tag
     ip, ep = write_toml(inf, out / "inference.toml"), write_toml(ev, out / "eval.toml")
     check_harness(ev)
-    with Meter(cfg, f"eval:{a.tag}", 16, 64):
+    with side_command_label(cfg), Meter(cfg, f"eval:{a.tag}", 16, 64):
         server = subprocess.Popen(UV_RUN + ["inference", "@", str(ip)], cwd=PRIME_RL, env=child_env())
         try:
             wait_for_server("http://127.0.0.1:8000/v1/models", server)
