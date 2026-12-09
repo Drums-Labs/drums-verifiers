@@ -346,10 +346,14 @@ A run queued in the Drums console gets a generated `rl-config.toml` with `[drums
 - reports every complete checkpoint to the console (`POST <console_api>/training-runs/<id>/checkpoints`, with the
   step, the mean reward and where the weights are: `modal://<runs volume>/<run>/checkpoints/step_<n>` on Modal,
   `file://<host><runs dir>/...` on a GPU box);
+- sends the run monitor's records once a minute and at the end (`POST <console_api>/training-runs/<id>/monitor/records`):
+  each scored attempt from `drums-record.jsonl` as a `train` episode, and each step prime-rl trained with its mean
+  reward. Held-out tasks are never sent. What was sent is kept in `<run dir>/monitor-sent.json`, so a resumed attempt
+  does not send it again. `DRUMS_MONITOR_RECORDS=off` turns this off;
 - closes the run when the command ends cleanly.
 
 The key (`DRUMS_REPORT_TOKEN` / `DRUMS_CONSOLE_TOKEN`, by default `DRUMS_TOKEN`) needs `training:write` for the
-checkpoints. A reporting failure is printed and never stops training.
+checkpoints and the monitor's records. A reporting failure is printed and never stops training.
 
 ## Serving a checkpoint
 
