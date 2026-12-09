@@ -30,7 +30,7 @@ flowchart LR
 | file | what it is |
 |---|---|
 | `templates/rl-config.toml` | **the one file you edit**: model, GPU type and split, Drums secret, task set, budget, prices, image pins |
-| `templates/common/prime-rl-drums.toml` | the prime-rl recipe (validated on D1 settings; the throughput settings are to be validated on D2) |
+| `templates/common/prime-rl-drums.toml` | the prime-rl recipe (validated on D1 settings; the throughput settings are not yet validated on GPUs) |
 | `templates/common/eval.toml`, `eval-inference.toml` | offline evaluation and the step-0 scan (standalone vLLM + `uv run eval`) |
 | `templates/common/Dockerfile` | the image: CUDA 13.0.1, prime-rl at a pinned commit with its GPU extras, drums-verifiers, drums-sdk |
 | `templates/common/drums_rl.py` | the runner (standard library only): download, check, scan, smoke, train, evaluate, export, spend, pool report |
@@ -143,7 +143,7 @@ On a box, `[prices] box_usd_per_hour` is what the machine costs you. Set it to 0
 | `[drums] refused_creates_max` | 8 | desktop creates refused in a row (any 4xx) before the run stops |
 | `[image] prime_rl_commit` | `167d4c3` | prime-rl is not on PyPI; changing it means recomputing three versions in the Dockerfile |
 
-## The prime-rl recipe (validated on D1 settings; throughput settings to be validated on D2)
+## The prime-rl recipe (validated on D1 settings; throughput settings not yet validated)
 
 `templates/common/prime-rl-drums.toml` is D1's training config with the run-specific values turned into placeholders.
 What was validated by running it for 8 hours:
@@ -159,7 +159,7 @@ What was validated by running it for 8 hours:
 - vLLM bf16, tensor parallel 2, prefix caching on, `mm_processor_cache_gb = 32`, parsers `qwen3_coder` / `qwen3`.
 - 1280x720 observations, the `drums` tool style, one desktop per rollout (`fork_n = 0`).
 
-What is new and **not yet validated on GPUs** (marked `[D2]` in the file):
+What is new and **not yet validated on GPUs** (marked `[unvalidated]` in the file):
 
 - the screenshot window `screenshots_full = 3`, `screenshots_total = 6`, `downscale = 0.5`, `screenshots_stride = 3`
   (D1 sent the newest 5 at full size and moved the window every turn);
@@ -168,8 +168,7 @@ What is new and **not yet validated on GPUs** (marked `[D2]` in the file):
 To run exactly D1's settings, replace the four window lines with `env.agent.harness.images_to_keep = 5` and set
 `min_inflight = 8`. The window keys need drums-verifiers 0.3.0 (proposed, not on PyPI yet). `[image] drums_verifiers`
 is a placeholder, `drums-verifiers @ git+https://github.com/Drums-Labs/drums-verifiers@PIN_A_COMMIT`: replace
-`PIN_A_COMMIT` with the full 40-character sha of the commit you run (for D2, the merge commit of the post-D1
-integration on `main`), or with `drums-verifiers==0.3.0` once it is released. `run.sh build`, the Modal app and `check`
+`PIN_A_COMMIT` with the full 40-character sha of the commit you run, or with `drums-verifiers==0.3.0` once it is released. `run.sh build`, the Modal app and `check`
 refuse the placeholder and `@main`, so a study never trains on whatever `main` is that day; the image build prints the
 installed version. `DRUMS_RL_ALLOW_UNPINNED=1` lets an unpinned spec through for a deliberate try.
 
@@ -206,11 +205,11 @@ this order:
    text and first screenshot never change.
 4. **FP8 inference weights**: the next lever after these, not tried yet.
 
-Rough arithmetic for the `[D2]` setting (estimate, to be measured): about 3 full and 3 downscaled screenshots in
+Rough arithmetic for the `[unvalidated]` setting (estimate, to be measured): about 3 full and 3 downscaled screenshots in
 context, about 4,300 vision tokens against D1's 4,500. The prefill per turn falls from about one window's worth to
 about one new screenshot on two turns of three.
 
-What to watch on D2:
+What to watch when you run it:
 
 - vLLM's prefix-cache hit rate and its prompt and generation throughput (its periodic log lines);
 - `turn_tokens` in the record (`cached_tokens / prompt_tokens` per turn, when the server reports cached tokens);
@@ -270,7 +269,7 @@ The meter counts what Modal bills:
   override `[prices]`. When they cannot be read, `[prices]` counts, so keep it current.
 - **Memory.** Modal bills the larger of the memory requested and the memory the container uses. The meter reads the
   container's use every minute and charges the same. Where it cannot read it, it charges the request times
-  `[prices] memory_margin` (3 by default). Run 0da0cf55 asked for 256 GiB on 8 x H200 and was billed for about 650.
+  `[prices] memory_margin` (3 by default). One of our runs asked for 256 GiB and was billed for about 650.
 
 The train function checks the
 ledger every minute. When the **total** across scan, smoke, train and evaluations reaches `[budget] usd`, or the train
@@ -316,8 +315,8 @@ What happens at a stop signal:
 
 A Modal retry, or a later launch, of a run whose console run has ended does not start.
 
-Run bef5b925 (2026-12-08) is why this exists. Its console run reached its cap at 15:46:52Z. Afterwards the trainer
-retried refused episodes on 8 x H200 for 1 h 48 min, until the GPU ledger stopped it (about $86 spent for nothing).
+This exists because one of our trainers kept retrying refused episodes for almost two hours after its console run
+had reached its cap, until the GPU ledger stopped it.
 
 ### Desktops are closed when the trainer stops
 
@@ -335,8 +334,7 @@ stops, it deletes the desktops still open in that file, so you do not pay for id
   a live trainer never comes close. If a retry finds its trainer run already lost, it opens a new trainer run for the
   same console run.
 
-Run 3 (2026-12-08) is why this exists. An attempt was hard-stopped at 01:20Z, and its 32 desktops stayed leased, with
-about 22 minutes left on their idle lease, until they were deleted by hand.
+This exists because a hard-stopped attempt once left its desktops leased until they were deleted by hand.
 
 ## Reporting to the Drums console
 
@@ -385,10 +383,13 @@ python templates/modal/serve.py register                  # waits for /v1/models
 
 ## What D1 measured
 
+The published run, with its records and cost ledger, is on
+[bench.drums.run](https://bench.drums.run/research/training-d1-november-2026).
+
 Modal list prices on 2026-11-16, no region pin: H200 4.54 USD/GPU-hour, B200 6.25, CPU 0.0473 per core-hour, memory
 0.008 per GiB-hour, volumes 0.09 per GiB-month. An 8 x H200 container with 32 cores and 256 GiB costs 39.88 USD/h; 8 x
-B200 costs 53.56 USD/h. Dollar figures below are estimates from GPU-hours and timestamps. On 2026-12-08 the rates were
-H200 4.99 and B200 7.49, and memory was billed at about 2.6 times the request, so the same container cost about 46.7 USD/h.
+B200 costs 53.56 USD/h. Dollar figures below are estimates from GPU-hours and timestamps. Rates change, and Modal bills
+memory by use, so read [Budget and stopping](#budget-and-stopping) before you trust these.
 
 | phase | measured | cost |
 |---|---|---|

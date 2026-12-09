@@ -392,7 +392,7 @@ class Meter:
         self.gpu, self.gpus = gpu_info()
         self.mem_request = float(mem_gib)
         # Modal bills memory as the larger of the request and what the container uses: the meter does the same, beat by
-        # beat. Where usage cannot be read, the request times [prices] memory_margin (run 0da0cf55 used 2.6 x its 256 GiB).
+        # beat. Where usage cannot be read, the request times [prices] memory_margin.
         self.mem_rate = float(prices(cfg).get("memory_gib_hour", 0)) * region_multiplier(cfg["gpus"].get("region") or "")
         self.base_per_h = usd_per_hour(cfg, self.gpu, self.gpus, cpu, 0)
         self.margin = float(cfg["prices"].get("memory_margin", 1.0) or 1.0)
@@ -1076,7 +1076,7 @@ class Reporter:
         return False
 
 
-# --- desktops held by the env workers (run 3, 2026-12-08) ------------------------------------------------------------
+# --- desktops held by the env workers ---------------------------------------------------------------------------------
 #
 # An attempt hard-stopped at 01:20Z left 32 desktops leased (about 22 min of their idle lease to go) until they were
 # deleted by hand. Now the env workers write every desktop they open and close to DESKTOPS_FILE
@@ -1169,7 +1169,7 @@ def urllib_quote(s: str) -> str:
     return urllib.parse.quote(s, safe="")
 
 
-# --- stop signals from Drums (run bef5b925, 2026-12-08) -----------------------------------------------------------------
+# --- stop signals from Drums ------------------------------------------------------------------------------------------
 #
 # The console run reached its USD cap at 15:46:52Z; Drums cancelled it and refused every new desktop with 403
 # budget_exceeded. Nothing here read either signal: prime-rl kept sampling episodes that failed at the create, logged

@@ -1,6 +1,5 @@
 """DrumsEnv._admitted asks again only when nothing was started: drumsd's 429 Overloaded, or the gateway's 503 whose
-body says `details.started: false` (its control-plane database did not answer a create; run 0da0cf55 lost 36 step-2
-episodes to five such seconds on 2026-12-08)."""
+body says `details.started: false` (its control-plane database did not answer a create)."""
 import asyncio
 import importlib.util
 import sys

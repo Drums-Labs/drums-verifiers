@@ -4,9 +4,9 @@ families, and the lossless `params` of the pre-D1 families the audit keeps.
 What runs here: variants differ across indices; the checker (primary and redundant) scores the oracle 1.0, every near
 miss 0.0 and a no-op 0.0 (the task is not already solved at the start, which matters most for the recovery families);
 a training set (seed 611161, indices 0..95) and a held-out set (seed 611162, indices 96..127) pass all three overlap
-checks (instruction, seeded file, params) for every family the D2 pool may draw from; the params fix did not change a
+checks (instruction, seeded file, params) for every kept and new family; the params fix did not change a
 single byte of the pre-D1 tasks. What still needs a live host: the GUI's own save path, the no-op child, the scope
-probe, the reward audit, and the step-0 scan (docs/d2-pool.md).
+probe, the reward audit, and the step-0 scan.
 
     .venv-factory/bin/python -m pytest tests/test_library.py      (needs the generator pins: t6/requirements-factory.txt)
 """
@@ -32,7 +32,7 @@ NEW = ["medium_files_rules", "medium_calc_pipeline", "medium_writer_restructure"
        "multi_letter_fill", "hidden_files_dotfiles", "hidden_calc_rows", "hidden_writer_readonly",
        "recover_files_interrupted", "recover_calc_column", "recover_writer_steps"]
 
-# the pre-D1 families the audit keeps for the D2 pool (docs/task-library.md, the audit table)
+# the pre-D1 families the audit keeps (docs/task-library.md, the audit table)
 KEPT = ["files_rename", "files_move_ext", "files_delete_pattern", "files_mkdir_tree", "files_zip", "files_count",
         "files_find_copy", "calc_aggregate", "calc_new_column", "calc_rename_sheet", "calc_delete_rows",
         "writer_replace", "writer_append", "writer_delete_para", "writer_heading",

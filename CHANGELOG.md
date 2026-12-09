@@ -25,11 +25,11 @@
   closed, and the trainer run stays open for a retry. A new attempt first closes what an earlier one left. For a
   SIGKILL, the trainer run is opened with `release_after_s` (`[run] release_after_s`, default 120). The gateway can then
   close the desktops of a trainer it has not heard from, and a small heartbeat goes every `release_after_s / 6`. A
-  retry whose trainer run was marked lost opens a new trainer run for the same console run. In run 3 (2026-12-08), 32
-  desktops of a hard-stopped attempt stayed leased for about 22 minutes, until they were deleted by hand.
+  retry whose trainer run was marked lost opens a new trainer run for the same console run. Before this, the
+  desktops of a hard-stopped attempt stayed leased until they were deleted by hand.
 - **`[run] batch_size` and `[run] max_turns` in rl-config.toml.** The samples per step were fixed at 128 in
   `drums_rl.py`, and the turn limit lived only in the recipe (`env.agent.max_turns`), so the Drums console's run form
-  (which can only say 15) and the trainer could disagree: run 3 (2026-12-08) showed 15 on the run page while its recipe
+  (which can only say 15) and the trainer could disagree: a run could show 15 on the run page while its recipe
   ran 30. Now `batch_size` (default 128) sets the orchestrator batch, and `max_turns` (default 0: the recipe's own,
   1 to 100) rewrites every `env.agent.max_turns` line of the recipe for training and for evaluation.
 - **GUI clicks from base Qwen3.5 are no longer all refused.** Qwen3.5 27B (served by vLLM with the `qwen3_coder` tool
@@ -48,7 +48,7 @@
   - The coordinate space is logged once per process and recorded in every record row (`coordinates`).
   - The training recipe sets `relative_1000` for its Qwen3.5 model, and evaluation inherits it. A recipe with this key
     needs this drums-verifiers.
-- **A scan's and an evaluation's desktops count toward the run.** In run 2 (2026-12-08) the 345 desktops of
+- **A scan's and an evaluation's desktops count toward the run.** Before this, the desktops of
   `modal run app.py::evaluate` (the step-0 scan and a base pilot) carried no label, so the console attributed them to
   no run. The console counts a run's desktops by the labels of its trainer runs. Now every command of a console run
   uses one label, `run-<first 8 of the console run id>` (or `[drums] run_label`):
@@ -58,9 +58,9 @@
 
   Only desktops from the gateway the run reports to are labelled; without a training run nothing changes.
 
-- **The trainer stops when Drums ends the run.** Run bef5b925 (2026-12-08) reached its console USD cap at 15:46:52Z.
-  Drums cancelled it and refused new desktops with 403 `budget_exceeded`. The trainer then retried refused episodes
-  on 8 x H200 for 1 h 48 min, about $86 spent for nothing, and logged the failures only as WARNING. Now:
+- **The trainer stops when Drums ends the run.** When a console run reached its USD cap, Drums
+  cancelled it and refused new desktops with 403 `budget_exceeded`. The trainer then retried refused episodes
+  for almost two hours and logged the failures only as WARNING. Now:
   - `DrumsEnv` stops asking for desktops at the first create refused with `budget_exceeded`,
     `workspace_budget_exceeded`, `credits_required` (any 402), `run_cancelled` or `run_stopped`. It also stops after
     `refused_creates_max` (8) creates in a row refused with any other 4xx. It logs the refusal at ERROR and writes it
@@ -82,12 +82,11 @@
   - the backoff is 2 s doubling to 30 s, and never shorter than the reply's Retry-After;
   - each wait is recorded in `admission_waits` with reason `unavailable`.
 
-  A 503 that may have started a desktop, or a create with no reply at all, still fails the episode as before. Run
-  0da0cf55 lost 36 step-2 episodes to five such seconds on 2026-12-08.
+  A 503 that may have started a desktop, or a create with no reply at all, still fails the episode as before.
 
-- **The budget counts what Modal bills.** Run 0da0cf55's meter put the train container at about 39.9 USD/h; Modal
-  billed about 46.7. There were two reasons. The H200 rate had risen from 4.54 to 4.99. Memory is billed as the larger
-  of the request and the use, and the run used about 650 GiB against 256 requested. The fix:
+- **The budget counts what Modal bills.** The meter undercounted what Modal billed, for two reasons:
+  the rates had changed since the config was written, and Modal bills memory as the larger of the request and the
+  use, which can be well above the request. The fix:
   - `launch` reads Modal's current rates and they override `[prices]`. The config's prices are now 4.99 (H200) and
     7.49 (B200).
   - The meter charges memory as Modal does, from the container's own use, or the request times the new
@@ -102,8 +101,7 @@
   - `rollouts`: the step's attempts.
 
   The newest step also becomes the run's last reward and zero-advantage share. A checkpoint's `reward_mean` is now
-  its own step's figure. Before this, both were the mean of the newest 256 traces, which mixes steps: on run
-  0da0cf55 that showed 0.29 for step 1, against 0.42 on prime-rl's step line and 0.215 over all its episodes.
+  its own step's figure. Before this, both were the mean of the newest 256 traces, which mixes steps.
   Before the first step, or without the monitor file, the reporter behaves as before. prime-rl's step line prints
   the trained batch's mean, which counts only groups with a reward signal and so sits near 0.5; it stays in the
   log only.
@@ -175,7 +173,7 @@ install it by commit (`[image] drums_verifiers` in `templates/rl-config.toml`).
   - `train` moves partial checkpoint directories aside before it resumes, and stops itself at the budget (a GPU-spend
     ledger across all launches).
   - The prime-rl recipe (`templates/common/prime-rl-drums.toml`) is D1's validated config (IPO loss, no reference KL)
-    plus throughput settings to be validated on D2.
+    plus throughput settings not yet validated on GPUs.
   - `drums_rl.py pool-report` reads the expected zero-advantage share from a record file.
 - A task can name its lab verifier by hash (drumsd's verifier sandbox, Drums-Labs/drumsd#27).
   - `python -m drums_tasks.build --verifier-ref hash` adds `evaluator.verifier_sha256` (and the redundant checker's) to every task. The default `name` keeps the bytes.
@@ -184,7 +182,7 @@ install it by commit (`[image] drums_verifiers` in `templates/rl-config.toml`).
 - The task library (`docs/task-library.md`): a rubric for what makes a computer-use task good for RL (end-state
   checker with near misses and a no-op that scores 0, a learnable band measured by a K = 2 step-0 scan, lossless
   params, horizon tiers, named skills, binary reward by default, contamination rules), what each check kind does and
-  does not verify (A-15), and an audit of the 40 existing families: 21 keep, 5 fix, 3 drop, 11 park (writer_bold moves to fix: in 3 to 7 of 96 variants its phrase occurs twice and
+  does not verify, and an audit of the 40 existing families: 21 keep, 5 fix, 3 drop, 11 park (writer_bold moves to fix: in 3 to 7 of 96 variants its phrase occurs twice and
   the oracle scores 0) (Chrome, GIMP and
   VS Code are not proven on Drums).
 - 11 new families, 96 variants each, all on existing check kinds, each with an oracle, three to five near misses and
@@ -202,9 +200,6 @@ install it by commit (`[image] drums_verifiers` in `templates/rl-config.toml`).
 - `drums_tasks.split --start N`: both index ranges start at N, so a later pool of a family never reuses an earlier
   pool's task ids.
 - `GENERATOR_VERSION` is `t6-factory-3`.
-- The D2 pool proposal (`docs/d2-pool.md`): candidates, difficulty tiers, about 672 training variants over about 14
-  families, held-out by seed for every family plus two whole families for transfer, D1's held-out set as an anchor,
-  and the step-0 scan that decides before the freeze.
 - `tests/test_library.py`: the new families and the kept ones offline (oracle 1, near misses 0, no-op 0 under both
   checkers; zero overlap at the default seeds; unchanged task bytes).
 
