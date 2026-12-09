@@ -44,6 +44,7 @@ def test_fails_closed_without_keys():
 def test_middleware_answers_401_before_the_app():
     starlette = pytest.importorskip("starlette")
     from starlette.applications import Starlette
+    from starlette.middleware.base import BaseHTTPMiddleware
     from starlette.responses import PlainTextResponse
     from starlette.routing import Route
     from starlette.testclient import TestClient
@@ -51,7 +52,8 @@ def test_middleware_answers_401_before_the_app():
     sa._KEYS = keys(DRUMS_SERVE_KEYS="k1,k2")
     app = Starlette(routes=[Route("/invocations", lambda r: PlainTextResponse("generated"), methods=["POST"]),
                             Route("/health", lambda r: PlainTextResponse("ok"))])
-    app.middleware("http")(sa.require_key)
+    # what FastAPI's app.middleware("http") (vLLM --middleware with a coroutine) installs
+    app.add_middleware(BaseHTTPMiddleware, dispatch=sa.require_key)
     c = TestClient(app)
     r = c.post("/invocations", json={"prompt": "hi"})
     assert r.status_code == 401 and r.headers["www-authenticate"] == "Bearer" and "generated" not in r.text
