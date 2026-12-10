@@ -123,3 +123,30 @@ def test_lora_export_writes_the_adapter_then_the_merged_model(env, monkeypatch):
     assert exp[exp.index(next(a for a in exp if a.endswith("drums_lora_export.py"))) + 2] == str(out / "adapter")
     assert merge[-4:] == [str(R.HERE / "drums_lora_merge.py"), str(snap), str(out / "adapter"), str(out)]
     assert (out / "tokenizer.json").exists()  # the merged model is a complete model directory
+
+
+def test_init_from_is_off_by_default(tmp_path):
+    cfg = config(tmp_path)
+    assert cfg["run"]["init_from"] == ""
+    assert R.init_args(cfg) == []
+
+
+@pytest.mark.parametrize("bad", ["relative/checkpoints/step_3", "/init/train/checkpoints", "/init/train/checkpoints/step_3/trainer", 3])
+def test_init_from_must_be_a_step_dir(tmp_path, bad):
+    with pytest.raises(ValueError, match="init_from"):
+        config(tmp_path, run_extra=f"init_from = {json.dumps(bad)}")
+
+
+def test_init_from_is_for_rl_only(tmp_path):
+    with pytest.raises(ValueError, match="SFT run cannot"):
+        config(tmp_path, run_extra='init_from = "/init/sft/checkpoints/step_5"\nmethod = "sft"')
+
+
+def test_init_from_needs_a_complete_checkpoint(tmp_path):
+    step = tmp_path / "other" / "checkpoints" / "step_5"
+    (step / "trainer").mkdir(parents=True)
+    cfg = config(tmp_path, run_extra=f'init_from = "{step}"')
+    with pytest.raises(SystemExit, match="not a complete checkpoint"):
+        R.init_args(cfg)
+    (step / "trainer" / ".metadata").write_bytes(b"x")
+    assert R.init_args(cfg) == ["--trainer.model.init-from", str(step)]

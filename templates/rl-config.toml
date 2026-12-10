@@ -65,6 +65,11 @@ recipe = "common/prime-rl-drums.toml"  # the prime-rl TOML template, relative to
 # this run for release_after_s (60 to 1800; 0 leaves the gateway's default of 30 min). A small heartbeat goes every
 # release_after_s / 6.
 # release_after_s = 120
+# Start from another run's weights (an SFT run, or an earlier RL run, of the same model with the same adapter and LoRA
+# rank) instead of the base model: one of its complete checkpoint step directories. Only the weights are loaded; this
+# run starts at step 0 with a fresh optimizer. On Modal, name that run's volume in [modal] init_volume: it is mounted
+# read-only at /init.
+# init_from = "/init/train/checkpoints/step_40"
 
 [budget]
 # The GPU limit, enforced by this trainer on your compute (Drums never sees your GPUs). The train function stops itself
@@ -104,6 +109,7 @@ drums_sdk = "drums-sdk==0.3.0"
 app = "drums-rl"
 weights_volume = "drums-rl-weights"
 runs_volume = "drums-rl-runs"
+# init_volume = "drums-rl-sft"        # the volume [run] init_from is on, mounted read-only at /init
 
 [serve]
 # templates/modal/serve.py: an OpenAI-compatible vLLM endpoint (a Modal Server) for the base model or a checkpoint.

@@ -54,7 +54,7 @@ DEFAULTS = {
     "model": {}, "gpus": {"count": 8, "inference": 2, "trainer": 6, "region": "", "cpu": 32, "memory_gib": 256},
     "drums": {}, "tasks": {"desktops": 128},
     "run": {"name": "train", "seed": 1, "max_steps": 64, "ckpt_interval": 1, "recipe": "common/prime-rl-drums.toml",
-            "batch_size": 128, "max_turns": 0, "method": "rl", "adapter": "full"},
+            "batch_size": 128, "max_turns": 0, "method": "rl", "adapter": "full", "init_from": ""},
     "lora": {"rank": 16, "alpha": 32.0, "lr": 3e-5},
     "sft": {"data": "sft", "lr": 1e-5, "batch_size": 16, "seq_len": 32768, "recipe": "common/prime-rl-sft.toml",
             "renderer": "qwen3.5", "vision": True},
@@ -82,6 +82,11 @@ def load_config(path: str | Path | None = None) -> dict:
         raise ValueError(f"[run] method must be one of {METHODS}, not {r['method']!r}")
     if r["adapter"] not in ADAPTERS:
         raise ValueError(f"[run] adapter must be one of {ADAPTERS}, not {r['adapter']!r}")
+    if r["init_from"] and not (isinstance(r["init_from"], str) and INIT_FROM.match(r["init_from"])):
+        raise ValueError(f"[run] init_from must be a checkpoint step directory (<run dir>/checkpoints/step_N), "
+                         f"not {r['init_from']!r}")
+    if r["init_from"] and r["method"] != "rl":
+        raise ValueError("[run] init_from starts an RL run from another run's checkpoint; an SFT run cannot use it")
     lo = cfg["lora"]
     if not (isinstance(lo["rank"], int) and 1 <= lo["rank"] <= 256):
         raise ValueError(f"[lora] rank must be 1 to 256, not {lo['rank']!r}")
@@ -89,6 +94,12 @@ def load_config(path: str | Path | None = None) -> dict:
     cfg["_dir"] = str(path.parent)
     return cfg
 
+
+INIT_FROM = re.compile(r"^/\S+/checkpoints/step_\d+$")
+"""[run] init_from: a complete prime-rl checkpoint step directory of another run (an SFT or an RL run of the same model,
+with the same [run] adapter and [lora] rank). The trainer loads only its weights; the run starts at step 0 with a fresh
+optimizer (prime-rl's trainer.model.init_from). On Modal it usually sits on the other run's volume, mounted read-only
+at /init by [modal] init_volume."""
 
 METHODS = ("rl", "sft")
 """[run] method: `rl` (GRPO on Drums desktops, the default) or `sft` (supervised, on rows drums_sft.py wrote)."""
@@ -1595,6 +1606,19 @@ def write_stopped(run_dir: Path, reason: str, status: str | None = None) -> None
                                                  **({"status": status} if status else {})}) + "\n")
 
 
+def init_args(cfg: dict) -> list[str]:
+    """prime-rl's arguments for [run] init_from: none without it. Checked before any GPU work so a missing or partial
+    checkpoint fails at once. A resume still passes it: prime-rl loads the run's own checkpoint first when there is one."""
+    init = cfg["run"].get("init_from")
+    if not init:
+        return []
+    step = Path(init)
+    if not complete(step):
+        raise SystemExit(f"[run] init_from: {step} is not a complete checkpoint with trainer weights")
+    print(f"[drums_rl] starting from the weights of {step}", flush=True)
+    return ["--trainer.model.init-from", str(step)]
+
+
 def _train(cfg: dict, a, run_dir: Path, p: Path, rep: Reporter | None = None, entry: str = "rl") -> int:
     probe = Meter(cfg, "train", *gpu_kind(cfg))
     reason = probe.over()
@@ -1613,7 +1637,7 @@ def _train(cfg: dict, a, run_dir: Path, p: Path, rep: Reporter | None = None, en
     release_desktops(desktops, "left by an earlier attempt")
     run_dir.mkdir(parents=True, exist_ok=True)
     os.environ["DRUMS_DESKTOPS_FILE"] = str(desktops)
-    args = []
+    args = init_args(cfg)
     if run_dir.is_dir() and any(run_dir.iterdir()):
         moved = move_partial_steps(run_dir)
         if moved:
