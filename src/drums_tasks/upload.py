@@ -20,7 +20,8 @@ import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-BUNDLED = {"drums_t6": os.path.join(HERE, "verifier", "drums_t6.py")}
+BUNDLED = {"drums_t6": os.path.join(HERE, "verifier", "drums_t6.py"),
+           "drums_cad": os.path.join(HERE, "verifier", "drums_cad.py")}
 
 
 def sha256_bytes(b: bytes) -> str:

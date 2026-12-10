@@ -144,7 +144,7 @@ class Spec:
 
     def __init__(self, *, family, app, instruction, files, check, oracle, near_misses, open_cmd=None, extra_setup=None,
                  redundant=True, allow=(), roots=None, protected=None, params=None, settle_s=None, scope_probe=None,
-                 multi_app=False, difficulty=None):
+                 multi_app=False, difficulty=None, verifier=VERIFIER):
         self.family, self.app, self.instruction = family, app, instruction
         self.files = dict(files)                   # absolute desktop path -> bytes, seeded at setup
         self.check = check                         # options for drums_t6.check (has "kind")
@@ -161,6 +161,7 @@ class Spec:
         self.scope_probe = scope_probe
         self.multi_app = multi_app
         self.difficulty = difficulty
+        self.verifier = verifier                   # the lab verifier module the check kind lives in
 
 
 DEFAULT_ROOTS = [f"{HOME}/Desktop", f"{HOME}/Documents", f"{HOME}/Downloads", f"{HOME}/Pictures", f"{HOME}/projects"]
@@ -182,11 +183,11 @@ def build_task(spec: Spec, task_id: str, seed: int) -> tuple:
         config.append(setup_sleep(spec.settle_s if spec.settle_s is not None else 6))
     roots = spec.roots or DEFAULT_ROOTS
     manifest = {p: sha256(b) for p, b in sorted(files.items()) if any(p.startswith(r + "/") for r in roots)}
-    evaluator = {"func": "drums_verifier", "verifier": VERIFIER, "function": "check", "options": spec.check,
+    evaluator = {"func": "drums_verifier", "verifier": spec.verifier, "function": "check", "options": spec.check,
                  "deadline_s": 60,
                  "scope": {"roots": roots, "manifest": manifest, "allow": spec.allow}}
     if spec.redundant:
-        evaluator["redundant"] = {"verifier": VERIFIER, "function": "check_alt"}
+        evaluator["redundant"] = {"verifier": spec.verifier, "function": "check_alt"}
     task = {"id": task_id, "snapshot": spec.app, "instruction": spec.instruction, "source": "drums-t6-factory",
             "config": config, "related_apps": [spec.app] + (["multi"] if spec.multi_app else []), "evaluator": evaluator}
     protected = spec.protected or DECOY

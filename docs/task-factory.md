@@ -6,8 +6,8 @@ directory of `<id>.json` files (`tasks_dir`).
 
 The task factory (`drums_tasks`) generates tasks in the same format with a `drums_verifier` evaluator: a function in
 the lab verifier `drums_t6.py`, its options, a redundant checker, and a scope manifest (the sha256 of every seeded file
-under the task's roots, plus the globs the task is allowed to change). 66 families across seven apps; the default
-build is 3,704 tasks with 13,825 near-miss solutions. Which families are worth training on, and why, is in
+under the task's roots, plus the globs the task is allowed to change). 75 families across eight apps; the default
+build is 3,920 tasks with 14,665 near-miss solutions. Which families are worth training on, and why, is in
 [task-library.md](task-library.md). Everything is a function of `(seed, family, index)`:
 
 ```bash
@@ -45,6 +45,11 @@ needs a new verifier version, which means new bytes and a new hash:
 | `python_tests` | a test script passes in the desktop |
 | `sqlite_rows` | rows of a SQLite query |
 | `all` | every sub-check passes (multi-step and multi-app tasks) |
+
+The CAD families use a second verifier module, `drums_cad.py` (kinds `fcstd`, `step`, `all`; see
+[task-library.md](task-library.md#5-cad-parts-freecad-9-families)). A build that has CAD tasks writes it next to
+`drums_t6.py` and records its sha256 in `index.json`. Install it on the host the same way, as root, into
+`/etc/drums/verifiers/drums_cad.py`, or let `validate` upload it when the tasks name it by hash.
 
 Only `tasks.jsonl` and the verifier go to a host; the solutions are for the validator
 (`python -m drums_tasks.validate`), which forks every task into no-op, oracle, near misses and scope probe on a live

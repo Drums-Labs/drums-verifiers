@@ -28,7 +28,7 @@ import sys
 from . import GENERATOR_VERSION
 from .core import VERIFIER, build_task, canonical, rng_for
 from .upload import bundled_sources, name_by_hash
-from .families import apps, bom, calc, d1, files, hard, hidden, medium, multi, recovery, workflow, writer
+from .families import apps, bom, cad, calc, d1, files, hard, hidden, medium, multi, recovery, workflow, writer
 
 
 
@@ -45,7 +45,7 @@ def _parse_rules(rules):
 
 
 ALL = {}
-for mod in (calc, writer, files, apps, multi, d1, medium, workflow, hidden, recovery, hard, bom):
+for mod in (calc, writer, files, apps, multi, d1, medium, workflow, hidden, recovery, hard, bom, cad):
     ALL.update(mod.FAMILIES)
 
 
@@ -92,8 +92,12 @@ def emit(out: str, seed: int, scale: float, tasks: list, sols: list, verifier_re
     files = {"tasks.jsonl": b"".join(canonical(t) + b"\n" for t in tasks),
              "solutions.jsonl": b"".join(canonical(s) + b"\n" for s in sols)}
     here = os.path.dirname(os.path.abspath(__file__))
-    with open(os.path.join(here, "verifier", "drums_t6.py"), "rb") as f:
-        files["drums_t6.py"] = f.read()
+    # drums_t6 always (as before); another verifier module only when a task names it
+    names = [VERIFIER] + sorted({t["evaluator"].get("verifier") for t in tasks
+                                 if t["evaluator"].get("func") == "drums_verifier"} - {VERIFIER, None})
+    for name in names:
+        with open(os.path.join(here, "verifier", f"{name}.py"), "rb") as f:
+            files[f"{name}.py"] = f.read()
     for name, data in files.items():
         with open(os.path.join(out, name), "wb") as f:
             f.write(data)
@@ -105,7 +109,7 @@ def emit(out: str, seed: int, scale: float, tasks: list, sols: list, verifier_re
              "near_misses": sum(len(s["near_misses"]) for s in sols), "families": fam, "apps": app,
              "multi_app": sum(1 for t in tasks if "multi" in t["related_apps"]),
              "sha256": {n: hashlib.sha256(d).hexdigest() for n, d in sorted(files.items())},
-             "verifier_sha256": {VERIFIER: hashlib.sha256(files["drums_t6.py"]).hexdigest()}, "verifier_ref": verifier_ref,
+             "verifier_sha256": {n: hashlib.sha256(files[f"{n}.py"]).hexdigest() for n in names}, "verifier_ref": verifier_ref,
              "phrasing": "templates (no language model: none configured for this program)"}
     index.update(extra or {})
     with open(os.path.join(out, "index.json"), "w") as f:
