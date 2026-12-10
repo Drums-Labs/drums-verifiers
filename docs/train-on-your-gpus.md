@@ -355,6 +355,23 @@ A run queued in the Drums console gets a generated `rl-config.toml` with `[drums
 The key (`DRUMS_REPORT_TOKEN` / `DRUMS_CONSOLE_TOKEN`, by default `DRUMS_TOKEN`) needs `training:write` for the
 checkpoints and the monitor's records. A reporting failure is printed and never stops training.
 
+### No validation stats in the monitor
+
+A run on your own compute sends no validation numbers: its step rows have no `val_reward`, `val_success` or `val_n`.
+The recipe here (`prime-rl-drums.toml`) trains on the train tasks only and has no online validation round, so the
+monitor shows rewards and episodes but its validation-based checks (a falling validation reward, a train/validation
+gap) have nothing to read and stay quiet. Runs on Drums GPUs do have them.
+
+To add them:
+
+1. Add an `[orchestrator.eval]` section to your copy of the recipe that scores a separate validation task set
+   (never the held-out one) every N steps, with a few attempts per task (`group_size`), and an
+   `[[orchestrator.eval.source]]` that lists those task ids.
+2. For each validation round, send a step row with the mean reward as `val_reward`, the attempts scoring 1 as
+   `val_success` and the attempts scored as `val_n`, to the same
+   `POST <console_api>/training-runs/<id>/monitor/records`. Rows are kept per run and step, so the round's row
+   updates the training row for that step.
+
 ## Serving a checkpoint
 
 `templates/modal/serve.py` serves the base model or an exported checkpoint with vLLM. It uses the recipe's serving
