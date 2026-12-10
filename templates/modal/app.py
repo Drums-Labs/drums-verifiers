@@ -72,6 +72,9 @@ image = image.add_local_dir(COMMON, f"{IN_CONTAINER}/common", ignore=["Dockerfil
 weights = modal.Volume.from_name(M.get("weights_volume", "drums-rl-weights"), create_if_missing=True, version=2)
 runs = modal.Volume.from_name(M.get("runs_volume", "drums-rl-runs"), create_if_missing=True, version=2)
 VOLUMES = {"/weights": weights, "/runs": runs}
+if M.get("init_volume"):
+    # [run] init_from on another run's volume: mounted read-only, so this run can never change the run it starts from
+    VOLUMES["/init"] = modal.Volume.from_name(M["init_volume"]).read_only()
 drums_secret = modal.Secret.from_name(CFG["drums"].get("modal_secret", "drums"), required_keys=["DRUMS_URL", "DRUMS_TOKEN"])
 started = modal.Dict.from_name(f"{M.get('app', 'drums-rl')}-started", create_if_missing=True)
 ENV = {"DRUMS_RL_CONFIG": f"{IN_CONTAINER}/rl-config.toml", "DRUMS_RL_WEIGHTS": "/weights", "DRUMS_RL_RUNS": "/runs",
