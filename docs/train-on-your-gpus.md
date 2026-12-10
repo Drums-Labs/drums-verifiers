@@ -346,10 +346,31 @@ A run queued in the Drums console gets a generated `rl-config.toml` with `[drums
 - reports every complete checkpoint to the console (`POST <console_api>/training-runs/<id>/checkpoints`, with the
   step, the mean reward and where the weights are: `modal://<runs volume>/<run>/checkpoints/step_<n>` on Modal,
   `file://<host><runs dir>/...` on a GPU box);
+- sends the run monitor's records once a minute and at the end (`POST <console_api>/training-runs/<id>/monitor/records`):
+  each scored attempt from `drums-record.jsonl` as a `train` episode, and each step prime-rl trained with its mean
+  reward. Held-out tasks are never sent. What was sent is kept in `<run dir>/monitor-sent.json`, so a resumed attempt
+  does not send it again. `DRUMS_MONITOR_RECORDS=off` turns this off;
 - closes the run when the command ends cleanly.
 
 The key (`DRUMS_REPORT_TOKEN` / `DRUMS_CONSOLE_TOKEN`, by default `DRUMS_TOKEN`) needs `training:write` for the
-checkpoints. A reporting failure is printed and never stops training.
+checkpoints and the monitor's records. A reporting failure is printed and never stops training.
+
+### No validation stats in the monitor
+
+A run on your own compute sends no validation numbers: its step rows have no `val_reward`, `val_success` or `val_n`.
+The recipe here (`prime-rl-drums.toml`) trains on the train tasks only and has no online validation round, so the
+monitor shows rewards and episodes but its validation-based checks (a falling validation reward, a train/validation
+gap) have nothing to read and stay quiet. Runs on Drums GPUs do have them.
+
+To add them:
+
+1. Add an `[orchestrator.eval]` section to your copy of the recipe that scores a separate validation task set
+   (never the held-out one) every N steps, with a few attempts per task (`group_size`), and an
+   `[[orchestrator.eval.source]]` that lists those task ids.
+2. For each validation round, send a step row with the mean reward as `val_reward`, the attempts scoring 1 as
+   `val_success` and the attempts scored as `val_n`, to the same
+   `POST <console_api>/training-runs/<id>/monitor/records`. A step row replaces the earlier row for that run and
+   step, so put the step's training reward in the same row, or the validation row erases it.
 
 ## Serving a checkpoint
 

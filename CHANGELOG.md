@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Runs on your own compute send the run monitor's records.** With `[drums] training_run_id` and `console_api`,
+  `train` posts `POST <console_api>/training-runs/<id>/monitor/records` once a minute and when it ends, as the Drums
+  GPUs launcher does. It sends:
+  - each scored attempt of `drums-record.jsonl` as a `train` episode (this recipe has no online validation), with the newest step prime-rl had logged as its `policy_step`, and every field within the contract's limits;
+  - one row per trained step with its mean reward.
+  Held-out tasks are never sent. The records go in batches of 200 and are never sent twice (`<run dir>/monitor-sent.json`). A 404 turns sending off and a 400 is logged once; a failure never stops training. It is off for the managed recipe, whose launcher sends those records, and with `DRUMS_MONITOR_RECORDS=off`.
 - **A LoRA export also writes the merged model.** `drums_rl.py export` with `[run] adapter = "lora"` writes the PEFT
   adapter to `exports/<run>/step_N/adapter/` and the adapter merged into the base (`templates/common/drums_lora_merge.py`,
   W += B·A·alpha/r in float32, stored in the base dtype, shard by shard) to `exports/<run>/step_N/`. Evaluating or

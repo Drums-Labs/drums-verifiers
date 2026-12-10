@@ -678,6 +678,175 @@ def trainer_steps(run_dir: Path) -> dict[int, dict]:
     return out
 
 
+# --- the run monitor (console: POST .../training-runs/<id>/monitor/records) -----------------------------------------
+#
+# The same records the Drums GPUs launcher sends (drums services/trainer monitor.py), so a run on your own compute gets
+# the same monitor and report: one episode per scored attempt of drums-record.jsonl and one row per step prime-rl
+# trained. This recipe has no online validation, so its episodes are split "train"; held-out tasks are never sent (the
+# console refuses them too). An episode's policy_step is the newest step prime-rl had logged when the episode was first
+# seen, the convention of the episode videos. What was sent is kept in <run dir>/monitor-sent.json, so a resumed
+# attempt does not send it again (the console ignores repeats anyway). A 404 (an older console) turns sending off
+# quietly; a 400 is logged once and that batch is not retried; nothing here ever stops training.
+# Off for the managed recipe (the launcher sends that run's records, with its validation rounds) and with
+# DRUMS_MONITOR_RECORDS=off.
+
+MONITOR_PER_CALL = 200                  # contract MONITOR_LIMITS.episodesPerCall
+MONITOR_TRANSCRIPT_MAX = 200
+MONITOR_ARGS_MAX = 2000
+MONITOR_EPISODE_ID = re.compile(r"^[A-Za-z0-9._:-]{1,80}$")
+MONITOR_SPLITS = ("train", "validation")
+
+
+def _mon_num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _mon_int(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 10_000 else None
+
+
+def _mon_str(v, n: int):
+    return v[:n] if isinstance(v, str) else None
+
+
+def _mon_transcript_item(it) -> dict | None:
+    if not isinstance(it, dict) or not isinstance(it.get("tool"), str) or not it["tool"]:
+        return None
+    out = {"tool": it["tool"][:80]}
+    args = it.get("args")
+    if isinstance(args, str):
+        out["args"] = args[:MONITOR_ARGS_MAX]
+    elif isinstance(args, dict):
+        text = json.dumps(args, default=str)
+        out["args"] = args if len(text) <= MONITOR_ARGS_MAX else text[:MONITOR_ARGS_MAX]
+    for k, n in (("status", 40), ("text", 4000)):
+        if isinstance(it.get(k), str):
+            out[k] = it[k][:n]
+    if _mon_num(it.get("latency_s")) is not None and 0 <= it["latency_s"] <= 86_400:
+        out["latency_s"] = it["latency_s"]
+    if _mon_num(it.get("t")) is not None:
+        out["t"] = it["t"]
+    if isinstance(it.get("adapted"), list):
+        out["adapted"] = [str(a)[:40] for a in it["adapted"][:10]]
+    return out
+
+
+def monitor_episode(row: dict, split: str, policy_step: int) -> dict | None:
+    """A record line as a monitor episode within the contract's limits (packages/contracts monitor.ts); None for a line
+    that is no scored attempt (a cleanup row), an id the contract refuses, or any split but train and validation."""
+    eid, task = row.get("episode_id"), row.get("task")
+    if split not in MONITOR_SPLITS or not (isinstance(eid, str) and MONITOR_EPISODE_ID.match(eid)):
+        return None
+    if not (isinstance(task, str) and task) or not ("verdict" in row or ("valid" in row and "score" in row)):
+        return None
+    if str(row.get("split") or "").lower() in ("held_out", "heldout", "held-out"):
+        return None
+    reward = _mon_num(row.get("reward"))
+    errors = [e[:500] if isinstance(e, str) else e if isinstance(e, dict) else str(e)[:500] for e in (row.get("errors") or [])[:50]]
+    ep = {
+        "episode_id": eid, "split": split, "policy_step": max(0, min(1_000_000, int(policy_step))), "task": task[:200],
+        "t": _mon_num(row.get("t")),
+        "valid": row.get("valid") if isinstance(row.get("valid"), bool) else None,
+        "verdict": _mon_str(row.get("verdict"), 40),
+        "failed_gates": [str(g)[:80] for g in (row.get("failed_gates") or [])[:20]],
+        "score": _mon_num(row.get("score")),
+        "checker_error": _mon_str(row.get("checker_error"), 500),
+        "audit_flags": [str(g)[:80] for g in (row.get("audit_flags") or [])[:20]],
+        "trusted": row.get("trusted") if isinstance(row.get("trusted"), bool) else None,
+        "reward": reward if reward is not None and -1_000_000 <= reward <= 1_000_000 else None,
+        "errors": errors,
+        "turns": _mon_int(row.get("turns")),
+        "actions": _mon_int(row.get("actions")),
+        "stop": _mon_str(row.get("stop"), 40),
+        "agent_s": _mon_num(row.get("agent_s")),
+        "ready_s": _mon_num(row.get("ready_s")),
+        "transcript": [x for x in (_mon_transcript_item(i) for i in (row.get("transcript") or [])[:MONITOR_TRANSCRIPT_MAX]) if x],
+    }
+    return {k: v for k, v in ep.items() if v is not None}
+
+
+def monitor_records_on(cfg: dict) -> bool:
+    """Off with DRUMS_MONITOR_RECORDS=off and for the managed recipe, whose launcher sends the run's records."""
+    if os.environ.get("DRUMS_MONITOR_RECORDS", "on").lower() in ("off", "0", "false"):
+        return False
+    return Path(str(cfg["run"].get("recipe") or "")).name != "prime-rl-managed.toml"
+
+
+class MonitorSender:
+    """Builds and posts the run's monitor records; `post(body) -> (status, reply)` is http_json bound to the route."""
+
+    def __init__(self, post, record: Path, run_dir: Path, sent_file: Path):
+        self.post, self.record, self.run_dir, self.sent_file = post, record, run_dir, sent_file
+        self.off = False
+        self.refused_logged = False
+        try:
+            st = json.loads(sent_file.read_text())
+        except (OSError, ValueError):
+            st = {}
+        self.sent_episodes: set[str] = set(st.get("episodes") or [])
+        self.sent_steps: set[int] = {int(s) for s in st.get("steps") or [] if isinstance(s, int)}
+        self.seen_at: dict[str, int] = {str(k): int(v) for k, v in (st.get("seen_at") or {}).items()}
+
+    def _save(self) -> None:
+        try:
+            tmp = self.sent_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"episodes": sorted(self.sent_episodes), "steps": sorted(self.sent_steps),
+                                       "seen_at": self.seen_at}))
+            tmp.replace(self.sent_file)
+        except OSError as e:
+            print(f"[drums_rl] run monitor: could not keep what was sent ({type(e).__name__})", flush=True)
+
+    def build(self, trained: dict[int, dict], now: str | None = None) -> tuple[list[dict], list[dict]]:
+        newest = max(trained) if trained else 0
+        episodes = []
+        for row in read_records(self.record) if self.record.exists() else []:
+            eid = row.get("episode_id")
+            if not isinstance(eid, str) or eid in self.sent_episodes:
+                continue
+            step = self.seen_at.setdefault(eid, newest)
+            ep = monitor_episode(row, "train", step)
+            if ep:
+                episodes.append(ep)
+        t = now or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        steps = [{"step": n, "train_reward": trained[n]["reward_mean"], "t": t}
+                 for n in sorted(trained) if n not in self.sent_steps and 0 <= n <= 1_000_000]
+        return episodes, steps
+
+    def send(self, trained: dict[int, dict]) -> str:
+        """One round: "ok", "off" (404, or switched off), "refused" (a 400) or "retry" (anything else). Never raises."""
+        if self.off:
+            return "off"
+        try:
+            episodes, steps = self.build(trained)
+            result = "ok"
+            batches = [episodes[i:i + MONITOR_PER_CALL] for i in range(0, len(episodes), MONITOR_PER_CALL)] or [[]]
+            for n, batch in enumerate(batches):
+                rows = steps[:MONITOR_PER_CALL] if n == 0 else []
+                if not batch and not rows:
+                    continue
+                code, out = self.post({"episodes": batch, "steps": rows})
+                if code == 404:
+                    self.off = True
+                    return "off"
+                if code == 400:
+                    if not self.refused_logged:
+                        msg = out.get("message") if isinstance(out, dict) else None
+                        print(f"[drums_rl] run monitor refused records (not retried): {str(msg)[:200]}", flush=True)
+                        self.refused_logged = True
+                    result = "refused"
+                elif not 200 <= code < 300:
+                    print(f"[drums_rl] run monitor: {'unreachable' if code == 0 else code}; tried again later", flush=True)
+                    self._save()
+                    return "retry"
+                self.sent_episodes.update(e["episode_id"] for e in batch)
+                self.sent_steps.update(r["step"] for r in rows)
+            self._save()
+            return result
+        except Exception as e:  # noqa: BLE001 - the monitor is advisory; training goes on
+            print(f"[drums_rl] run monitor: {type(e).__name__}", flush=True)
+            return "retry"
+
+
 # --- episode videos (drums_verifiers/episodes.py writes the frames; the runner picks, uploads and deletes them) -------
 
 EPISODE_BYTES_MAX = 2_400_000      # the console takes 2.5 MB of frames per episode
@@ -833,6 +1002,11 @@ class Reporter:
         self.episodes_sent = 0
         # [run] release_after_s: the gateway closes this run's desktops when it hears nothing for this long (0: its
         # default, 30 min). A small heartbeat goes every release_after_s / 6 so a live trainer never comes close.
+        self.monitor: MonitorSender | None = None
+        if self.run_id and self.console and self.console_token and monitor_records_on(cfg):
+            url = f"{self.console}/training-runs/{self.run_id}/monitor/records"
+            self.monitor = MonitorSender(lambda body: http_json("POST", url, self.console_token, body, timeout=60),
+                                         record, run_dir, run_dir / "monitor-sent.json")
         self.release_after_s = int(cfg["run"].get("release_after_s", RELEASE_AFTER_S) or 0)
         self.alive_every_s = max(5.0, self.release_after_s / 6) if self.release_after_s else 0.0
 
@@ -931,7 +1105,7 @@ class Reporter:
     def __enter__(self):
         self.start_episodes()
         if not (self.run_id and self.url and self.token):
-            if self.episodes_on:
+            if self.episodes_on or self.monitor is not None:
                 threading.Thread(target=self._loop, daemon=True).start()
             return self
         r = self.cfg["run"]
@@ -989,6 +1163,14 @@ class Reporter:
                 self._send("PATCH", f"/v1/runs/{self.id}", self.progress())
             self.report_checkpoints()
             self.report_episodes()
+            self.report_monitor()
+
+    def report_monitor(self) -> str:
+        """The run monitor's records (MonitorSender); "off" without a console run."""
+        if self.monitor is None:
+            return "off"
+        with self._lock:
+            return self.monitor.send(trainer_steps(self.run_dir))
 
     def start_episodes(self) -> bool:
         """Episode videos: ask the console whether this run records (the customer can turn it off on the run page),
@@ -1062,6 +1244,7 @@ class Reporter:
     def close(self, status: str, reason: str) -> None:
         self._stop.set()
         self.report_episodes()                      # the last step's episodes, before the console run ends
+        self.report_monitor()                       # and the last records
         if self.id:
             self.report_checkpoints()               # the last checkpoint, before the console run ends
             self._send("POST", f"/v1/runs/{self.id}/close", {**self.progress(), "status": status, "reason": reason[:500]})
