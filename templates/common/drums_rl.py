@@ -1726,11 +1726,15 @@ def cmd_export(cfg: dict, a) -> Path:
     out = runs_dir() / "exports" / cfg["run"]["name"] / step.name
     out.parent.mkdir(parents=True, exist_ok=True)
     if cfg["run"].get("adapter") == "lora":
-        # a PEFT adapter (adapter_model.safetensors + adapter_config.json), served on the base with vLLM --enable-lora
-        lo = cfg["lora"]
-        sh(UV_RUN + ["python", str(HERE / "drums_lora_export.py"), str(step), str(out), "--rank", str(lo["rank"]),
+        # <out>/adapter: the PEFT adapter (adapter_model.safetensors + adapter_config.json), small, what a member
+        # downloads by default. <out>: the adapter merged into the base, a full model like any export, so the pick
+        # evaluation, serve.py and the merged download read it unchanged (it costs the base model's size again).
+        lo, adapter = cfg["lora"], out / "adapter"
+        sh(UV_RUN + ["python", str(HERE / "drums_lora_export.py"), str(step), str(adapter), "--rank", str(lo["rank"]),
                      "--alpha", str(lo["alpha"]), "--base", cfg["model"]["repo"]])
-        print(f"[drums_rl] exported the LoRA adapter of {step} -> {out}", flush=True)
+        sh(UV_RUN + ["python", str(HERE / "drums_lora_merge.py"), str(snapshot_dir(cfg)), str(adapter), str(out)])
+        complete_export(out, snapshot_dir(cfg))
+        print(f"[drums_rl] exported the LoRA adapter of {step} -> {adapter} and the merged model -> {out}", flush=True)
         return out
     sh(UV_RUN + ["python", "tools/convert_dcp_to_bf16.py", str(step), str(out), "--workers", "2", "--overwrite"])
     complete_export(out, snapshot_dir(cfg))
