@@ -52,6 +52,10 @@ micro_batch_size = 1
 seq_len = "@SEQ_LEN@"
 shuffle = true
 seed = "@SEED@"
+# Load and render the rows in the trainer process. A forked DataLoader worker segfaulted intermittently on
+# screenshot conversations (2B LoRA, 1 x H200: once after step 4, twice before step 1), forked after the
+# trainer had compiled its kernels. One process is slower to feed, not slower to train: a step is ~24 s of GPU.
+num_workers = 0
 
 [data.loss_mask]
 assistant = true
