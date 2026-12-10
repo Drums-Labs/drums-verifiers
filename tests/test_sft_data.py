@@ -133,3 +133,40 @@ def test_written_rows_have_one_schema_for_datasets(tmp_path):
     datasets = pytest.importorskip("datasets")
     ds = datasets.load_dataset(str(tmp_path), split="train")
     assert len(ds) == 3
+
+
+TURNS = [{"role": "system", "content": "s"}, {"role": "user", "content": "go"},
+         {"role": "assistant", "tool_calls": [{"id": "1", "name": "f", "arguments": {"a": 1}}]},
+         {"role": "tool", "tool_call_id": "1", "content": "ok"}, {"role": "assistant", "content": "Done."}]
+
+
+def test_message_loss_mask_is_kept_to_the_written_row(tmp_path):
+    """Per-turn rows repeat earlier turns as history: the mask keeps each turn trained once (prime-rl applies it)."""
+    rows, _ = S.upload_rows([json.dumps({"messages": TURNS, "tools": [], "message_loss_mask": [0, 0, False, 0, True]})])
+    assert rows[0]["message_loss_mask"] == [0, 0, False, 0, True]
+    S.write_rows(rows, tmp_path / "rows.jsonl")
+    out = json.loads((tmp_path / "rows.jsonl").read_text())
+    assert out["message_loss_mask"] == [0, 0, 0, 0, 1]
+    S.write_rows(S.upload_rows([json.dumps({"messages": TURNS})])[0], tmp_path / "plain.jsonl")
+    assert "message_loss_mask" not in json.loads((tmp_path / "plain.jsonl").read_text())   # no mask: as before
+
+
+@pytest.mark.parametrize("mask,msg", [
+    ([0, 0, 1], "one per message"),
+    ([0, 0, 0, 0, 2], "one per message"),
+    ([0, 0, 0.5, 0, 1], "one per message"),
+    ([0, 0, 0, 0, 0], "no message to learn from"),
+    ([0, 1, 0, 0, 1], "only assistant messages"),
+])
+def test_message_loss_mask_is_checked(mask, msg):
+    with pytest.raises(S.RowError, match=msg):
+        S.upload_rows([json.dumps({"messages": TURNS, "message_loss_mask": mask})])
+
+
+def test_tools_as_the_certified_json_string_is_accepted(tmp_path):
+    tools = [{"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}]
+    rows, _ = S.upload_rows([json.dumps({"messages": TURNS, "tools": json.dumps(tools)})])
+    S.write_rows(rows, tmp_path / "rows.jsonl")
+    assert json.loads(json.loads((tmp_path / "rows.jsonl").read_text())["tools"]) == tools
+    with pytest.raises(S.RowError, match="JSON list"):
+        S.upload_rows([json.dumps({"messages": TURNS, "tools": "{nope"})])

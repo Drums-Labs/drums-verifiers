@@ -2,7 +2,8 @@
 
   episodes  passed episodes of a Drums training or evaluation run (prime-rl's trace stream,
             <run dir>/monitors/file/traces/stream/*.jsonl.zst), filtered by the checker: rejection sampling.
-  upload    a JSONL file of OpenAI chat rows a customer uploads: {"messages": [...], "tools": [...]}.
+  upload    a JSONL file of OpenAI chat rows a customer uploads: {"messages": [...], "tools": [...]}, optionally with
+            "message_loss_mask": one 0/1 per message (1 only on assistant messages), which prime-rl applies.
 
 Both end as the same rows.jsonl, one conversation per line in OpenAI chat format (prime-rl SFT columns `messages` and
 `tools`; the loss is on assistant messages only). Screenshots stay as data: URLs. An image that is not a data: URL is
@@ -206,7 +207,21 @@ def validate_row(row: dict, text_only: bool = False) -> bool:
         raise RowError("a row needs at least one assistant message (the loss is on assistant messages)")
     if images and text_only:
         raise RowError("this row has images, and the base model is text-only")
+    mask = row.get("message_loss_mask")
+    if mask is not None:
+        if not isinstance(mask, list) or len(mask) != len(msgs) or any(v not in (0, 1) or isinstance(v, float) for v in mask):
+            raise RowError('"message_loss_mask" is a list of 0/1 (or true/false), one per message')
+        if not any(mask):
+            raise RowError('"message_loss_mask" leaves no message to learn from')
+        if any(v and m["role"] != "assistant" for v, m in zip(mask, msgs)):
+            raise RowError('"message_loss_mask" marks only assistant messages (the loss is on assistant messages)')
     tools = row.get("tools")
+    if isinstance(tools, str):
+        # the form prime-rl SFT reads (a JSON string column), as canonical_row writes it: accepted as given
+        try:
+            tools = row["tools"] = json.loads(tools)
+        except json.JSONDecodeError:
+            raise RowError('"tools" as a string must be a JSON list of function schemas') from None
     if tools is not None:
         if not isinstance(tools, list):
             raise RowError('"tools" is a list of function schemas')
@@ -239,7 +254,7 @@ def upload_rows(lines: Iterable[str], text_only: bool = False) -> tuple[list[dic
             if m.get("tool_calls"):
                 m["tool_calls"] = [_tool_call(c) for c in m["tool_calls"]]
         stats["images"] += int(has_img)
-        rows.append({k: row[k] for k in ("messages", "tools") if k in row})
+        rows.append({k: row[k] for k in ("messages", "tools", "message_loss_mask") if k in row})
     if not rows:
         raise RowError("the file has no rows")
     return rows, stats
@@ -263,7 +278,12 @@ def canonical_row(row: dict) -> dict:
         if m.get("name"):
             out["name"] = str(m["name"])
         msgs.append(out)
-    return {"messages": msgs, "tools": json.dumps(row.get("tools") or [])}
+    out = {"messages": msgs, "tools": json.dumps(row.get("tools") or [])}
+    if row.get("message_loss_mask") is not None:
+        # prime-rl's SFT column of that name (default): 0 leaves a message out of the loss, so a turn seen again as the
+        # history of a later row is trained once, in its own row
+        out["message_loss_mask"] = [int(bool(v)) for v in row["message_loss_mask"]]
+    return out
 
 
 def write_rows(rows: list[dict], out: Path) -> dict:
