@@ -369,8 +369,8 @@ To add them:
    `[[orchestrator.eval.source]]` that lists those task ids.
 2. For each validation round, send a step row with the mean reward as `val_reward`, the attempts scoring 1 as
    `val_success` and the attempts scored as `val_n`, to the same
-   `POST <console_api>/training-runs/<id>/monitor/records`. Rows are kept per run and step, so the round's row
-   updates the training row for that step.
+   `POST <console_api>/training-runs/<id>/monitor/records`. A step row replaces the earlier row for that run and
+   step, so put the step's training reward in the same row, or the validation row erases it.
 
 ## Serving a checkpoint
 
