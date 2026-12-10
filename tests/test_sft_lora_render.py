@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import tomllib
 from pathlib import Path
 
@@ -150,3 +151,45 @@ def test_init_from_needs_a_complete_checkpoint(tmp_path):
         R.init_args(cfg)
     (step / "trainer" / ".metadata").write_bytes(b"x")
     assert R.init_args(cfg) == ["--trainer.model.init-from", str(step)]
+
+
+def test_the_loader_hook_is_off_unless_an_sft_run_asks_for_it(tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    plain = config(tmp_path / "a", 'method = "sft"', "")
+    assert R.loader_env(plain, "sft") == {}
+    asked = config(tmp_path / "b", 'method = "sft"', '[sft]\nloader_sharing_strategy = "file_system"\n')
+    env = R.loader_env(asked, "sft")
+    assert env["DRUMS_LOADER_SHARING_STRATEGY"] == "file_system" and env["OMP_NUM_THREADS"] == "1"
+    assert env["PYTHONPATH"] == str(R.LOADER_HOOK) and (R.LOADER_HOOK / "sitecustomize.py").is_file()
+    assert R.loader_env(asked, "rl") == {}          # reinforcement learning never gets it
+
+
+@pytest.mark.parametrize("value", ["file_descriptor", "fork", "1"])
+def test_a_bad_loader_sharing_strategy_is_refused(tmp_path, value):
+    with pytest.raises(ValueError, match="loader_sharing_strategy"):
+        config(tmp_path, 'method = "sft"', f'[sft]\nloader_sharing_strategy = "{value}"\n')
+
+
+def test_the_sitecustomize_does_nothing_without_its_variable():
+    import subprocess
+    import sys
+    probe = "import sys; print('torch' in sys.modules)"
+    base = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "DRUMS_LOADER_SHARING_STRATEGY")}
+    hook = {**base, "PYTHONPATH": str(R.LOADER_HOOK)}
+
+    def run(env):
+        return subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True, text=True).stdout.strip()
+    assert run(hook) == "False"                     # on the path but not asked: torch is not even imported
+
+
+def test_the_sitecustomize_sets_file_system_sharing_with_its_variable():
+    pytest.importorskip("torch")
+    import subprocess
+    import sys
+    probe = "import torch.multiprocessing as m; print(m.get_sharing_strategy())"
+    base = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "DRUMS_LOADER_SHARING_STRATEGY")}
+    env = {**base, "PYTHONPATH": str(R.LOADER_HOOK), "DRUMS_LOADER_SHARING_STRATEGY": "file_system"}
+    out = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True, text=True).stdout.strip()
+    assert out == "file_system"
