@@ -46,7 +46,7 @@ def test_every_task_is_well_formed_and_keeps_its_solutions_out(small):
     for t, s in zip(tasks, sols):
         assert t["id"] == s["id"]
         ev = t["evaluator"]
-        assert ev["func"] == "drums_verifier" and ev["verifier"] == "drums_t6" and ev["options"]["kind"]
+        assert ev["func"] == "drums_verifier" and ev["verifier"] in ("drums_t6", "drums_cad") and ev["options"]["kind"]
         assert len(s["near_misses"]) >= 2, t["id"]
         assert s["oracle"] and s["scope_probe"]
         blob = json.dumps(t)

@@ -211,25 +211,36 @@ value rounded to the cent passes as well as the unrounded one.
 The no-op scores 0 for every variant (the task is never solved at the start). `tests/test_bom.py` runs the oracle,
 the no-op and every near miss under both checkers, a sample through a real `soffice`, and a three-way split.
 
-## 5. Future work: a CAD family set (FreeCAD)
+## 5. CAD parts (FreeCAD, 9 families)
 
-Not built; what it would need for a possible later CAD model.
+`families/cad.py`, checked by its own verifier `drums_cad` (below). The starting model is built inside the desktop at
+setup time by `freecadcmd` from a seeded script, so the file is FreeCAD's own and opens cleanly in the GUI: a Part
+Design Body with a fully constrained rectangle sketch (constraints named `length` and `width`) padded to a thickness,
+plus, depending on the family, a second sketch, some labelled Part boxes, or a spreadsheet whose alias drives the pad.
+The reference solutions run `freecadcmd` in the desktop; the instructions are for a GUI agent. Written against
+FreeCAD 26.3; the two version-dependent calls are in one helper of the setup script.
 
-- **The app on Drums.** FreeCAD (Qt plus Coin3D OpenGL, software rendering on the desktop) must pass the
-  checkpoint-compatibility matrix first: a GL context under CRIU restore is unproven, like Chrome.
-- **Checkers through FreeCAD's Python API**, run headless (`freecadcmd`) inside the sandboxed checker runtime W6 is
-  building (the checker venv cannot import FreeCAD today, so this needs a new check kind and its redundant twin):
-  open the `.FCStd`, recompute, and compare geometry within tolerances (volume, surface area, bounding box, centre of
-  mass, face and edge counts, `isValid()` of the solid), plus the feature tree (feature names and types, sketch
-  constraint counts, a Pad length or Pocket depth). The redundant twin parses the `.FCStd` zip's `Document.xml`
-  directly and checks the same parameters, or reads an exported STEP through a second kernel.
-- **Anti-hack.** The Python console and macros inside FreeCAD can write any model; checkers must compare geometry, not
-  only parameters, and near misses include right parameters on the wrong face, mirrored features, a non-solid shell
-  with the right bounding box, and a model rebuilt from primitives without the required features.
-- **Recovery via injected faults** made by the setup through the API: an over- or under-constrained sketch, a
-  feature that references a deleted face (the topological naming problem), a wrong value in a spreadsheet that drives
-  the model, a broken Boolean, a body hidden in the tree.
-- **Hidden state.** An open sketch edit mode, the wrong workbench, units set to inches, a hidden body.
-- **Partial credit** is natural here (for example the volume of the symmetric difference over the target volume), but
-  it invites shapes that fill the target's envelope; keep it binary until a near-miss suite shows the shaped reward
-  cannot be gamed.
+| family | tier | the task | near misses (each scores 0) |
+|---|---|---|---|
+| cad_save_as | short | Save As under a new name, same folder | other folder; other name; original moved; STEP instead |
+| cad_box_dim | short | one dimension of a labelled box | off by one; other dimension; other box; saved under another name |
+| cad_pad_length | short | the pad's length | off by one; sketch changed instead; reversed; saved under another name |
+| cad_rename | short | a feature's label | other object; wrong case; saved under another name |
+| cad_sketch_dim | medium | a named sketch constraint, then recompute | other constraint; off by one; pad changed instead; not recomputed |
+| cad_add_pad | medium | pad the sketch | wrong length; reversed; symmetric; Part Extrude instead |
+| cad_add_pocket | medium | pocket the second sketch | wrong depth; Through all; Pad instead; not recomputed |
+| cad_sheet_param | medium | the spreadsheet value that drives the pad, recompute | pad set directly; wrong cell; off by one; not recomputed |
+| cad_export_step | medium | export the Body (not the box) as STEP | the box exported; both exported; wrong folder; an STL named .step |
+
+`drums_cad` (VERSION 1, standard library only) has three kinds. `fcstd` reads the saved file's `Document.xml`:
+object types, properties within a tolerance, labels, links and a Body's feature order, named sketch constraints,
+spreadsheet cells and aliases, expressions, and whether an object was recomputed (FreeCAD writes `Touched` or
+`Invalid` on one that was not). `step` checks the ISO-10303-21 header, the number of `MANIFOLD_SOLID_BREP` entities
+and the bounding box of the vertices. `all` combines them. `check_alt` reads the file through the desktop's
+`python3`, parses `Document.xml` with expat instead of ElementTree and the STEP file with a character scanner instead
+of regular expressions. It does not recompute geometry: a model edited only through the Python console to the right
+parameters passes, as it would for a person. `tests/test_cad.py` scores stored files that FreeCAD 26.3 wrote for every
+probe of variant 0 of each family (in CI), and the whole pipeline through a local `freecadcmd` when one is installed.
+
+Not done yet: geometry checks on the saved shapes (the `.brp` members), recovery tasks (a broken sketch, a lost face
+reference), hidden state (an open sketch, the wrong workbench) and longer tasks that chain several features.
