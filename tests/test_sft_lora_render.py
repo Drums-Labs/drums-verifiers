@@ -71,6 +71,7 @@ def test_sft_renders_a_vision_recipe(env):
     assert t["model"]["name"] == "Qwen/Qwen3.5-27B" and t["model"]["vlm"] == {"freeze_vision_encoder": True}
     assert t["optim"]["lr"] == 2e-5 and t["deployment"]["num_train_gpus"] == 8 and t["deployment"]["num_infer_gpus"] == 0
     assert t["data"]["loss_mask"] == {"assistant": True, "tool": False}
+    assert t["data"]["num_workers"] == 0   # a forked loader worker segfaulted on screenshot rows
 
 
 def test_sft_lora_text_only(env):
