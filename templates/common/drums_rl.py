@@ -57,7 +57,7 @@ DEFAULTS = {
             "batch_size": 128, "max_turns": 0, "method": "rl", "adapter": "full", "init_from": ""},
     "lora": {"rank": 16, "alpha": 32.0, "lr": 3e-5},
     "sft": {"data": "sft", "lr": 1e-5, "batch_size": 16, "seq_len": 32768, "recipe": "common/prime-rl-sft.toml",
-            "renderer": "qwen3.5", "vision": True, "loader_start_method": ""},
+            "renderer": "qwen3.5", "vision": True},
     "budget": {"usd": 0, "hours": 0}, "prices": {"cpu_core_hour": 0.0, "memory_gib_hour": 0.0, "box_usd_per_hour": 0},
 }
 
@@ -87,9 +87,6 @@ def load_config(path: str | Path | None = None) -> dict:
                          f"not {r['init_from']!r}")
     if r["init_from"] and r["method"] != "rl":
         raise ValueError("[run] init_from starts an RL run from another run's checkpoint; an SFT run cannot use it")
-    if cfg["sft"].get("loader_start_method", "") not in LOADER_START_METHODS:
-        raise ValueError(f"[sft] loader_start_method must be one of {LOADER_START_METHODS[1:]} or empty, "
-                         f"not {cfg['sft']['loader_start_method']!r}")
     lo = cfg["lora"]
     if not (isinstance(lo["rank"], int) and 1 <= lo["rank"] <= 256):
         raise ValueError(f"[lora] rank must be 1 to 256, not {lo['rank']!r}")
@@ -1609,21 +1606,6 @@ def write_stopped(run_dir: Path, reason: str, status: str | None = None) -> None
                                                  **({"status": status} if status else {})}) + "\n")
 
 
-LOADER_START_METHODS = ("", "forkserver", "spawn")
-LOADER_HOOK = Path(__file__).resolve().parent / "loader_hook"
-
-
-def loader_env(cfg: dict, entry: str) -> dict[str, str]:
-    """Environment for prime-rl's process: empty unless this is a supervised run with [sft] loader_start_method set.
-    Then common/loader_hook (a sitecustomize) sets that multiprocessing start method for the DataLoader worker, and
-    OMP_NUM_THREADS=1 keeps the worker's OpenMP pool to one thread. Reinforcement learning runs never get any of it."""
-    method = str(cfg["sft"].get("loader_start_method") or "")
-    if entry != "sft" or not method:
-        return {}
-    path = os.pathsep.join([str(LOADER_HOOK), *([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [])])
-    return {"DRUMS_LOADER_START_METHOD": method, "OMP_NUM_THREADS": "1", "PYTHONPATH": path}
-
-
 def init_args(cfg: dict) -> list[str]:
     """prime-rl's arguments for [run] init_from: none without it. Checked before any GPU work so a missing or partial
     checkpoint fails at once. A resume still passes it: prime-rl loads the run's own checkpoint first when there is one."""
@@ -1655,10 +1637,6 @@ def _train(cfg: dict, a, run_dir: Path, p: Path, rep: Reporter | None = None, en
     release_desktops(desktops, "left by an earlier attempt")
     run_dir.mkdir(parents=True, exist_ok=True)
     os.environ["DRUMS_DESKTOPS_FILE"] = str(desktops)
-    hook = loader_env(cfg, entry)
-    if hook:
-        print(f"[drums_rl] SFT data loader: {hook['DRUMS_LOADER_START_METHOD']} workers, OMP_NUM_THREADS=1", flush=True)
-        os.environ.update(hook)
     args = init_args(cfg)
     if run_dir.is_dir() and any(run_dir.iterdir()):
         moved = move_partial_steps(run_dir)
