@@ -6,8 +6,8 @@ directory of `<id>.json` files (`tasks_dir`).
 
 The task factory (`drums_tasks`) generates tasks in the same format with a `drums_verifier` evaluator: a function in
 the lab verifier `drums_t6.py`, its options, a redundant checker, and a scope manifest (the sha256 of every seeded file
-under the task's roots, plus the globs the task is allowed to change). 51 families across seven apps; the default
-build is 2,984 tasks with 10,352 near-miss solutions. Which families are worth training on, and why, is in
+under the task's roots, plus the globs the task is allowed to change). 66 families across seven apps; the default
+build is 3,704 tasks with 13,825 near-miss solutions. Which families are worth training on, and why, is in
 [task-library.md](task-library.md). Everything is a function of `(seed, family, index)`:
 
 ```bash
@@ -60,4 +60,12 @@ training variant:
 
 ```bash
 python -m drums_tasks.split --family d1_calc_aggregate --train-seed A --heldout-seed B --train 64 --heldout 32 --out /tmp/pool
+```
+
+For a project with a validation set, give several families and a third seed. The counts are totals, spread over the
+families; a validation variant may not overlap a training one, and a held-out variant neither:
+
+```bash
+python -m drums_tasks.split --family bom_edit_qty,bom_sort,bom_markup --train-seed A --validation-seed B \
+    --heldout-seed C --train 40 --validation 10 --heldout 20 --out /tmp/pool
 ```

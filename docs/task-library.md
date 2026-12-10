@@ -188,7 +188,30 @@ None has run on a live desktop yet: `drums_tasks.validate` must accept every var
 Families still missing, for a later round: long-horizon (50 to 300 actions) multi-app tasks (a month-end close that
 touches five files), Impress-based multi-app tasks, a text-editor family (none exists yet), and partial-credit variants of the recovery families once a check kind can count correct cells.
 
-## 4. Future work: a CAD family set (FreeCAD)
+## 4. Bills of materials (Calc, 10 families)
+
+`families/bom.py`: short edits and costing on a parts list (Part No, Description, Qty, Unit Cost; 6 to 10 parts),
+saved in place as .xlsx. Graded from one cell to a conditional column, so a small model has easy variants to
+succeed on and harder ones to learn. Every instruction names the cells and the exact values. The checks are
+existing kinds: the whole sheet is pinned, money within 0.006, so a formula and a typed value both pass, and a
+value rounded to the cent passes as well as the unrounded one.
+
+| family | tier | the task | near misses (each scores 0) |
+|---|---|---|---|
+| bom_edit_qty, bom_edit_cost | short | change one Qty or Unit Cost cell | off by one; the neighbouring row; the other column; saved as .ods |
+| bom_add_part | short | add a part row below the last one | Qty off by one; inserted at the top; description missing; saved under another name |
+| bom_rename_sheet | short | rename the BOM sheet | wrong case; a new sheet added instead; saved as .ods |
+| bom_line_total | short | Line Total column, Qty x Unit Cost | Qty + Unit Cost; shifted one row; no header; saved as .ods |
+| bom_grand_total | short | "Total" label and SUM of the Line Total column | last row missed; sum of Qty; one row lower; no label |
+| bom_sort | medium | sort by Part No (A to Z) or Unit Cost (descending) | reversed; one column sorted alone; sorted by another column; saved as .ods |
+| bom_lookup_cost | medium | fill a missing Unit Cost from the Prices sheet | the neighbouring price; the wrong cell; Prices sheet deleted; saved as .ods |
+| bom_markup | medium | Extended column, Line Total with a markup, to the cent | no markup; another markup; markup on the unit cost; saved as .ods |
+| bom_discount_tier | medium | Net column, a discount when Qty reaches a tier | discount on every row; tier exclusive (>); tier inverted; saved as .ods |
+
+The no-op scores 0 for every variant (the task is never solved at the start). `tests/test_bom.py` runs the oracle,
+the no-op and every near miss under both checkers, a sample through a real `soffice`, and a three-way split.
+
+## 5. Future work: a CAD family set (FreeCAD)
 
 Not built; what it would need for a possible later CAD model.
 

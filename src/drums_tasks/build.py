@@ -28,7 +28,7 @@ import sys
 from . import GENERATOR_VERSION
 from .core import VERIFIER, build_task, canonical, rng_for
 from .upload import bundled_sources, name_by_hash
-from .families import apps, calc, d1, files, hard, hidden, medium, multi, recovery, workflow, writer
+from .families import apps, bom, calc, d1, files, hard, hidden, medium, multi, recovery, workflow, writer
 
 
 
@@ -45,7 +45,7 @@ def _parse_rules(rules):
 
 
 ALL = {}
-for mod in (calc, writer, files, apps, multi, d1, medium, workflow, hidden, recovery, hard):
+for mod in (calc, writer, files, apps, multi, d1, medium, workflow, hidden, recovery, hard, bom):
     ALL.update(mod.FAMILIES)
 
 
@@ -76,8 +76,19 @@ def generate(seed: int, scale: float = 1.0, only=None, count=None, start=0, veri
 def write(out: str, seed: int, scale: float, only=None, count=None, start=0, verifier_ref: str = "name", rules=None) -> dict:
     if verifier_ref not in ("name", "hash"):
         raise ValueError(f"verifier_ref {verifier_ref!r}: name or hash")
-    os.makedirs(out, exist_ok=True)
     tasks, sols = generate(seed, scale, only, count, start, verifier_ref, rules)
+    extra = {}
+    if count is not None or start:
+        extra.update(count=count, start=start)
+    if rules is not None:
+        extra["rules"] = dict(rules)
+    return emit(out, seed, scale, tasks, sols, verifier_ref, extra)
+
+
+def emit(out: str, seed: int, scale: float, tasks: list, sols: list, verifier_ref: str = "name", extra=None) -> dict:
+    """Write generated tasks and solutions as a task set in `out` (tasks.jsonl, solutions.jsonl, the verifier,
+    index.json) and return the index. `extra` is merged into the index."""
+    os.makedirs(out, exist_ok=True)
     files = {"tasks.jsonl": b"".join(canonical(t) + b"\n" for t in tasks),
              "solutions.jsonl": b"".join(canonical(s) + b"\n" for s in sols)}
     here = os.path.dirname(os.path.abspath(__file__))
@@ -96,10 +107,7 @@ def write(out: str, seed: int, scale: float, only=None, count=None, start=0, ver
              "sha256": {n: hashlib.sha256(d).hexdigest() for n, d in sorted(files.items())},
              "verifier_sha256": {VERIFIER: hashlib.sha256(files["drums_t6.py"]).hexdigest()}, "verifier_ref": verifier_ref,
              "phrasing": "templates (no language model: none configured for this program)"}
-    if count is not None or start:
-        index.update(count=count, start=start)
-    if rules is not None:
-        index["rules"] = dict(rules)
+    index.update(extra or {})
     with open(os.path.join(out, "index.json"), "w") as f:
         json.dump(index, f, indent=1, sort_keys=True)
         f.write("\n")
