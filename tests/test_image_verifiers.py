@@ -56,7 +56,8 @@ def test_ui_state_passes_the_truth_and_fails_copy_and_collateral():
     assert copy["score"] == 0.0 and copy["info"]["closer"] is False
     bad = check("ui_state", BEFORE, collateral(AFTER), exp(), ocr=False)
     assert bad["score"] == 0.0 and bad["info"]["collateral_blobs"] == 1
-    assert bad["info"]["scorer"] == "scorer-v2"
+    assert (bad["info"]["scorer"], bad["info"]["experiment_scorer"], bad["info"]["scorer_commit"]) == \
+        ("ui_state-v3", "scorer-v2", "03331935")
 
 
 def test_ui_state_versions_differ_only_where_the_control_box_misses_the_change():
@@ -73,7 +74,29 @@ def test_ui_state_versions_differ_only_where_the_control_box_misses_the_change()
     for out in (AFTER, BEFORE, collateral(AFTER)):
         assert check("ui_state", BEFORE, out, near, ocr=False, version=1)["score"] == check("ui_state", BEFORE, out, near, ocr=False, version=2)["score"]
     with pytest.raises(VerifierError, match="version"):
-        check("ui_state", BEFORE, AFTER, e, version=3)
+        check("ui_state", BEFORE, AFTER, e, version=4)
+
+
+def test_ui_state_v3_judges_an_unchanged_true_screen_on_preservation_alone():
+    # a step whose true next screen is the screen it started from: no change region
+    same = {"target": BEFORE, "boxes": [], "kind": "menu_open", "facts": {}}
+    v2 = check("ui_state", BEFORE, BEFORE, same, ocr=False, version=2)
+    v3 = check("ui_state", BEFORE, BEFORE, same, ocr=False, version=3)
+    assert (v2["score"], v3["score"]) == (0.0, 1.0) and v3["info"]["rule"] == "no_change"
+    assert check("ui_state", BEFORE, collateral(BEFORE), same, ocr=False, version=3)["score"] == 0.0
+    # with a change region, v3 is v2
+    for out in (AFTER, BEFORE, collateral(AFTER)):
+        assert check("ui_state", BEFORE, out, exp(), ocr=False, version=2)["score"] == \
+            check("ui_state", BEFORE, out, exp(), ocr=False, version=3)["score"]
+
+
+def test_every_ui_state_result_names_the_library_version_and_the_experiments_scorer():
+    seen = {v: check("ui_state", BEFORE, AFTER, exp(), ocr=False, version=v)["info"] for v in (1, 2, 3)}
+    assert {v: (i["ui_state_version"], i["scorer"], i["experiment_scorer"], i["scorer_commit"]) for v, i in seen.items()} == {
+        1: (1, "scorer-v1", "scorer-v1", "536a29d0"),
+        2: (2, "scorer-v2", "scorer-v1", "4b3c0313"),
+        3: (3, "ui_state-v3", "scorer-v2", "03331935")}
+    assert check("ui_state", BEFORE, AFTER, exp(), ocr=False)["info"]["ui_state_version"] == 3
 
 
 def test_ui_state_ignores_the_top_bar():

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **`ui_state` v3 is the default.** It is the experiment's scorer at 03331935, copied unchanged. When the true next
+  screen does not change (no change region), it passes an output that leaves the whole screen alone; v2 failed every
+  output there. Elsewhere v3 scores as v2. **The experiment calls this scorer "scorer-v2"; here it is v3.** Every
+  result now carries `ui_state_version`, `scorer`, `experiment_scorer` and `scorer_commit`:
+  v1 = `scorer-v1` / experiment `scorer-v1` / 536a29d0; v2 = `scorer-v2` / experiment `scorer-v1` / 4b3c0313;
+  v3 = `ui_state-v3` / experiment `scorer-v2` / 03331935. `version=1` and `version=2` still reproduce older scores.
 - **`ui_state` v2 is the default.** It is the experiment's scorer at 4b3c0313, copied unchanged: for a checkbox or radio
   action whose control box the true change does not touch, it scores the whole change region instead of the box alone.
   `version=1` keeps the old scorer so earlier scores can be reproduced. Each result says `scorer` and `scorer_commit`.
