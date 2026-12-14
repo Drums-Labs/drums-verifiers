@@ -27,7 +27,7 @@ def test_noop_churn_and_repeated_oracle_side_effects_are_ignored_single_ones_are
     recs = [
         rec("t1", [f"{H}/Desktop/a/*"], kid("noop0", created=[TAGS]), kid("noop1"),
             kid("oracle0", changed=[f"{H}/Desktop/a/x.txt", RECENT]), kid("oracle1", created=[f"{H}/Desktop/a/y.txt"])),
-        rec("t2", [f"{H}/Desktop/b/*"], kid("noop0"), kid("noop1"),
+        rec("t2", [f"{H}/Desktop/b/*"], kid("noop0"), kid("open0", created=[f"{H}/Desktop/b/z.txt"]),
             kid("oracle0", changed=[RECENT], created=[f"{H}/.config/odd/once.ini"]), kid("oracle1")),
     ]
     s = M.aggregate(recs)["files_rename"]
@@ -54,3 +54,28 @@ def test_measuring_lists_every_change_and_drops_the_rules():
     assert m["evaluator"]["scope"] == {"mode": "expect_only", "expected": [], "roots": ["~"]}
     assert "drums_rules" not in m and t["evaluator"]["scope"]["roots"] == ["/a"]   # the task itself is unchanged
     assert M.home_rel(f"{H}/.cache/x") == "~/.cache/x" and M.home_rel("/tmp/x") == "/tmp/x"
+
+
+
+def test_opening_launches_the_task_folders_and_its_target_files():
+    t = {"evaluator": {"scope": {"allow": [f"{H}/Downloads/batch_9/*", f"{H}/Documents/bom.xlsx"],
+                                 "manifest": {f"{H}/Documents/bom.xlsx": "a", f"{H}/Documents/README.txt": "b",
+                                              f"{H}/Downloads/batch_9/a.md": "c"}}}}
+    acts = M.opening(t)
+    opened = [a["command"][-1] for a in acts if a["command"][0] == "sh"]
+    assert all("setsid xdg-open" in a["command"][2] for a in acts[:-1])
+    assert opened == [f"{H}/Documents", f"{H}/Downloads/batch_9", f"{H}/Documents/bom.xlsx", f"{H}/Downloads/batch_9/a.md"]
+    assert acts[-1]["command"] == ["sleep", "20"]
+    assert M.opening({"evaluator": {"scope": {"allow": [], "manifest": {}}}}) == []
+
+
+def test_run_specific_names_become_globs():
+    assert M.shape("/home/user/.local/share/gvfs-metadata/root-04d7dbfa.log") == "/home/user/.local/share/gvfs-metadata/root-*.log"
+    assert M.shape("/home/user/.config/Code/logs/20261214T221503/window1/renderer.log") == "/home/user/.config/Code/logs/*/window1/renderer.log"
+    assert M.shape("/home/user/.config/x/3f2b8c1e-1a2b-4c3d-8e9f-0a1b2c3d4e5f.json") == "/home/user/.config/x/*.json"
+    assert M.shape("/home/user/.local/share/nautilus/tags/meta.db-wal") == "/home/user/.local/share/nautilus/tags/meta.db-wal"
+    assert M.shape("/home/user/.config/dconf/user") == "/home/user/.config/dconf/user"   # words are kept
+    recs = [rec("t1", [], kid("open0", created=[f"{H}/.local/share/gvfs-metadata/root-04d7dbfa.log"]),
+                kid("open1", created=[f"{H}/.local/share/gvfs-metadata/root-92685387.log"]))]
+    assert M.aggregate(recs)["files_rename"]["ignore"] == ["~/.local/share/gvfs-metadata/root-*.log"]
+

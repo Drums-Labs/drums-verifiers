@@ -8,10 +8,13 @@ folder that changed since the end of its setup and that its `expected` globs do 
 (file manager tags, recent files, settings caches) must be measured, never guessed. Per task:
   1. create an env with the task, its scope switched to {"mode": "expect_only", "expected": [], "roots": ["~"]}, so the
      audit lists every change (setup records the start state);
-  2. fork it into `repeats` children that do nothing and `repeats` children that run the scripted oracle;
+  2. fork it into `repeats` children each that do nothing, open the task's folders and files in the desktop's own apps
+     (`xdg-open`: the file manager, the office suite, the image viewer, left open), and run the scripted oracle (most
+     oracles are file operations that start no app, so the apps' churn comes from the opening children);
   3. verify each and keep the audit's changed, created and deleted paths.
 Per family (OUT/scope_sets.json):
-  ignore       every path a do-nothing child changed (the apps' own churn), plus every path the oracle changed outside
+  ignore       every path a do-nothing or opening child changed outside `allow` (the apps' own churn), plus every
+               path the oracle changed outside
                the task's `allow` in at least two of the family's tasks (churn the solution's actions cause, the same
                path in different tasks); home-relative (`~/...`)
   unexplained  paths the oracle changed outside `allow` in one task only: not ignored, listed for a person to read
@@ -29,6 +32,7 @@ import fnmatch
 import json
 import os
 import random
+import re
 import sys
 import threading
 import time
@@ -51,8 +55,31 @@ def measuring(task: dict) -> dict:
     return t
 
 
+VOLATILE = re.compile(r"\d{6,}T\d{4,}|(?=[0-9a-f-]*\d)[0-9a-f]{8}(?:-?[0-9a-f]{4}){3}-?[0-9a-f]{12}|(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{8,}|\d{6,}")
+
+
+def shape(path: str) -> str:
+    """A path with its run-specific parts (timestamps, hex ids, uuids) as `*`: an app's log or journal gets a new name
+    every run, and an ignore entry must match the next run's name too."""
+    return VOLATILE.sub("*", path)
+
+
 def home_rel(path: str) -> str:
     return "~" + path[len(HOME):] if path == HOME or path.startswith(HOME + "/") else path
+
+
+def opening(task: dict, most: int = 2) -> list:
+    """Actions that open the task's folders and its target files in the desktop's default apps, then let them settle."""
+    sc = task["evaluator"]["scope"]
+    allow = sc.get("allow") or []
+    fixed = lambda g: g.split("*")[0].split("?")[0].split("[")[0]  # noqa: E731 - the glob's literal head
+    dirs = sorted({os.path.dirname(fixed(g).rstrip("/")) if "*" not in g else fixed(g).rstrip("/") for g in allow} - {""})
+    files = sorted(p for p in (sc.get("manifest") or {}) if covered(p, allow))[:most]
+    # detached: the guest's execute waits for every process holding its output, and an app opened in the foreground
+    # holds it until it exits
+    acts = [{"type": "execute", "command": ["sh", "-c", 'setsid xdg-open "$1" >/dev/null 2>&1 </dev/null &', "open", p],
+             "shell": False} for p in dirs[:most] + files]
+    return acts + [{"type": "execute", "command": ["sleep", "20"], "shell": False}] if acts else []
 
 
 def child(name: str, env, actions) -> dict:
@@ -78,7 +105,8 @@ def run_task(c, task: dict, sol: dict, repeats: int) -> dict:
         except drums.DrumsError as e:
             rec["setup_error"] = f"{type(e).__name__}: {e}"[:400]
             return rec
-        cands = [(f"noop{i}", []) for i in range(repeats)] + [(f"oracle{i}", sol["oracle"]) for i in range(repeats)]
+        cands = ([(f"noop{i}", []) for i in range(repeats)] + [(f"open{i}", opening(task)) for i in range(repeats)]
+                 + [(f"oracle{i}", sol["oracle"]) for i in range(repeats)])
         fr = retry_overloaded(lambda: parent.fork(len(cands), strict=False, keep_state=False, idle_timeout=900))
         kids = list(fr)
         if len(kids) != len(cands):
@@ -116,17 +144,20 @@ def aggregate(records: list) -> dict:
             paths = {p for kind in KINDS for p in k[kind]}
             if any(len(k[kind]) >= LISTED or (k.get("diff") or {}).get(kind, 0) > len(k[kind]) for kind in KINDS):
                 f["truncated"] = True
-            if k["name"].startswith("noop"):
-                f["noop"] |= paths
+            if k["name"].startswith(("noop", "open")):
+                f["noop"] |= {p for p in paths if not covered(p, r["allow"])}
             else:
                 for p in paths:
                     if not covered(p, r["allow"]):
                         f["oracle"].setdefault(p, set()).add(r["id"])
     out = {}
     for fam, f in sorted(fams.items()):
-        noop = {home_rel(p) for p in f["noop"]}
-        repeated = {home_rel(p) for p, ids in f["oracle"].items() if len(ids) >= 2}
-        once = {home_rel(p) for p, ids in f["oracle"].items() if len(ids) < 2} - noop
+        noop = {shape(home_rel(p)) for p in f["noop"]}
+        by_shape = {}
+        for p, ids in f["oracle"].items():
+            by_shape.setdefault(shape(home_rel(p)), set()).update(ids)
+        repeated = {p for p, ids in by_shape.items() if len(ids) >= 2}
+        once = {p for p, ids in by_shape.items() if len(ids) < 2} - noop
         out[fam] = {"ignore": sorted(noop | repeated), "unexplained": sorted(once), "truncated": f["truncated"],
                     "tasks": f["tasks"], "children": f["children"], "unusable": f["unusable"]}
     return out
