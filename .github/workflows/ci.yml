@@ -46,14 +46,18 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - name: Install
+      # its own venv, as CONTRIBUTING.md says: the factory pins (pillow==11.0.0) cannot share one with the package's
+      # dependencies (renderers[multimodal] needs pillow>=12.2.0)
+      - name: Install (.venv-factory)
         run: |
-          python -m pip install --upgrade pip
-          pip install -e '.[test,factory]'
+          python -m venv .venv-factory
+          .venv-factory/bin/pip install -q --upgrade pip
+          .venv-factory/bin/pip install -r t6/requirements-factory.txt pytest pytest-asyncio
+          .venv-factory/bin/pip install -e . --no-deps
       - name: Tests
         env:
           DRUMS_REQUIRE_FACTORY: "1"
-        run: python -m pytest -q tests/test_factory.py tests/test_library.py tests/test_hard.py tests/test_d1.py tests/test_bom.py
+        run: .venv-factory/bin/python -m pytest -q tests/test_factory.py tests/test_library.py tests/test_hard.py tests/test_d1.py tests/test_bom.py
 
   # drums_image_verifiers with its extra and the tesseract binary; DRUMS_REQUIRE_IMAGES makes a missing one fail.
   image-verifiers:
