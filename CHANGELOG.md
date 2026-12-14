@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The sanity ladder: the gate for next-screen image scorers.** `drums_image_verifiers.ladder.gate` takes a scorer's
+  per-unit results on the ladder. The truth must pass every decidable unit. Every must-fail rung must pass none, in
+  every slice. The must-fail rungs are the input screen, the change pasted back, and typed text or a dialog title with
+  its glyphs rotated. Units the scorer cannot decide are counted and never passed. JPEG and VAE round-trips are
+  reported, not gated. The fixture holds `ui_state` v3's results on the fresh ladder (seed 7, 741 units).
+  **`ui_state` v3 fails the gate**: typed-text and title swaps pass 7.8% to 55.8%. A new image scorer becomes a
+  `ui_state` version only after it passes this gate.
 - **Three near misses at least in the hard families.** `hard_contacts_merge`, `hard_log_triage` and
   `hard_report_assemble` could give a variant only two broken solutions (when the data made the others identical to the
   answer). A variant with fewer than three now gets more, built without randomness: a missing header, a person left
