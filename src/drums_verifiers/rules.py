@@ -1,7 +1,7 @@
 """Task rules: per-task rules carried inside the OSWorld task JSON, applied the same way by the trainer (here) and by the
 Drums eval worker (services/evals/src/attempts/rules.ts in the drums monorepo, which keeps these strings byte for byte).
 
-    task["drums_rules"] = {"require_done": true | false, "terminal": "allowed" | "blocked"}
+    task["drums_rules"] = {"require_done": true | false, "terminal": "allowed" | "blocked", "scope": "any" | "strict"}
 
 Absent (or {}): today's behaviour. Both keys are optional.
 
@@ -28,6 +28,13 @@ terminal: "blocked"
         process    a terminal emulator process is still running
       Any of them: the attempt scores 0 with reason "terminal used" (a valid 0). Non-interactive commands (drumsd's
       `execute` steps, the scripted solutions of the verifier check) start no interactive shell and are not detected.
+
+scope: "strict"
+    No side effects. drumsd's verify compares the files under the task's scope roots (evaluator.scope) with their state
+    at the start; the reward is 1 only when that check ran and found no file changed, created or deleted outside the
+    task's allow list. Anything else (a change, or a scope check that did not run) scores 0 with reason
+    "scope violation" (a valid 0). "any" (the default) only reports the change in the audit, as before. The eval
+    worker applies the same rule (drums services/evals/src/attempts/rules.ts, label scope_violation).
 """
 from __future__ import annotations
 
@@ -42,6 +49,7 @@ DONE_TEXT = "Marked as done."
 AFTER_DONE_TEXT = "The task was already marked as done; no action was taken."
 TERMINAL_REFUSAL = "this task must be done without a terminal; {what} is not allowed"
 TERMINAL_USED = "terminal used"
+SCOPE_VIOLATION = "scope violation"
 
 SETUP_MARK = "drums-terminal-rule"
 
@@ -93,6 +101,7 @@ class RulesError(ValueError):
 class Rules:
     require_done: bool = False
     terminal_blocked: bool = False
+    scope_strict: bool = False
 
 
 def parse_rules(task: dict | None) -> Rules | None:
@@ -102,7 +111,7 @@ def parse_rules(task: dict | None) -> Rules | None:
         return None
     if not isinstance(r, dict):
         raise RulesError("drums_rules must be an object")
-    extra = set(r) - {"require_done", "terminal"}
+    extra = set(r) - {"require_done", "terminal", "scope"}
     if extra:
         raise RulesError(f"drums_rules has unknown keys: {', '.join(sorted(extra))}")
     done = r.get("require_done", False)
@@ -111,7 +120,21 @@ def parse_rules(task: dict | None) -> Rules | None:
     term = r.get("terminal", "allowed")
     if term not in ("allowed", "blocked"):
         raise RulesError('drums_rules.terminal must be "allowed" or "blocked"')
-    return Rules(require_done=done, terminal_blocked=term == "blocked")
+    scope = r.get("scope", "any")
+    if scope not in ("any", "strict"):
+        raise RulesError('drums_rules.scope must be "any" or "strict"')
+    return Rules(require_done=done, terminal_blocked=term == "blocked", scope_strict=scope == "strict")
+
+
+def scope_failed(audit: dict | None) -> bool:
+    """Under scope "strict": True when verify's audit does not show a clean scope check."""
+    a = audit if isinstance(audit, dict) else {}
+    sc = a.get("scope") if isinstance(a.get("scope"), dict) else None
+    if not sc or sc.get("ran") is not True or sc.get("error"):
+        return True
+    if any(sc.get(k) for k in ("changed", "created", "deleted")):
+        return True
+    return any(f in ("scope_violation", "scope_unchecked") for f in (a.get("flags") or []))
 
 
 def setup_step() -> dict:

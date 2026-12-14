@@ -228,7 +228,8 @@ class DrumsTask(vf.Task[DrumsTaskData, DrumsState, DrumsTaskConfig]):
                 "audit": getattr(r, "audit", None) or {}, "audit_flags": getattr(r, "audit_flags", []),
                 "trusted": getattr(r, "trusted", None)}
         if rules:
-            info["rules"] = {"require_done": rules.require_done, "terminal": "blocked" if rules.terminal_blocked else "allowed"}
+            info["rules"] = {"require_done": rules.require_done, "terminal": "blocked" if rules.terminal_blocked else "allowed",
+                             "scope": "strict" if rules.scope_strict else "any"}
             info["done_called"] = bool(trace.state.done_called)
             if rules.terminal_blocked:
                 info["terminal_used"] = terminal or []
@@ -254,6 +255,9 @@ class DrumsTask(vf.Task[DrumsTaskData, DrumsState, DrumsTaskConfig]):
                 return 0.0
             if rules.require_done and not trace.state.done_called:
                 info["rule_failed"] = "done not called"
+                return 0.0
+            if rules.scope_strict and r.score and R.scope_failed(info["audit"]):
+                info["rule_failed"] = R.SCOPE_VIOLATION
                 return 0.0
         return float(r.score)
 

@@ -28,7 +28,9 @@ def test_absent_rules_are_none_and_bad_rules_are_refused():
     assert R.parse_rules({"drums_rules": {}}) == R.Rules()
     assert R.parse_rules({"drums_rules": BOTH}) == R.Rules(require_done=True, terminal_blocked=True)
     assert R.parse_rules({"drums_rules": {"terminal": "allowed"}}) == R.Rules()
-    for bad in ([], {"require_done": "yes"}, {"terminal": "off"}, {"done": True}):
+    assert R.parse_rules({"drums_rules": {"scope": "strict"}}) == R.Rules(scope_strict=True)
+    assert R.parse_rules({"drums_rules": {"scope": "any"}}) == R.Rules()
+    for bad in ([], {"require_done": "yes"}, {"terminal": "off"}, {"done": True}, {"scope": "loose"}):
         with pytest.raises(R.RulesError):
             R.parse_rules({"drums_rules": bad})
 
@@ -186,8 +188,8 @@ def test_prompt_with_done():
 
 
 class FakeVerify:
-    def __init__(self, score, detect="drums-terminal: none"):
-        self.score, self.detect, self.steps = score, detect, []
+    def __init__(self, score, detect="drums-terminal: none", audit=None):
+        self.score, self.detect, self.steps, self.audit = score, detect, [], audit
 
     def step(self, action):
         self.steps.append(action)
@@ -195,11 +197,11 @@ class FakeVerify:
 
     def verify(self, strict=False):
         return types.SimpleNamespace(env_id="e1", episode=1, task_id="x", valid=True, verdict="valid", bad_gates=[],
-                                     score=self.score, checker_error=None)
+                                     score=self.score, checker_error=None, audit=self.audit)
 
 
-def score(monkeypatch, rules, *, done=False, score=1.0, detect="drums-terminal: none"):
-    env = FakeVerify(score, detect)
+def score(monkeypatch, rules, *, done=False, score=1.0, detect="drums-terminal: none", audit=None):
+    env = FakeVerify(score, detect, audit)
     monkeypatch.setattr(sdk, "env", lambda *a, **k: env)
     osw = {"id": "x", **({"drums_rules": rules} if rules is not None else {})}
     task = DrumsTask(DrumsTaskData(prompt=None, osworld=osw, drums_env_id="e1"))
@@ -230,6 +232,23 @@ def test_terminal_use_scores_zero(monkeypatch):
     assert steps == [R.detect_step()] and m["drums_terminal_used"] == 1.0
     reward, info, _, _ = score(monkeypatch, {"terminal": "blocked"})
     assert reward == 1.0 and info["terminal_used"] == []
+
+
+CLEAN = {"flags": [], "trusted": True, "scope": {"ran": True, "changed": [], "created": [], "deleted": []}}
+DIRTY = {"flags": ["scope_violation"], "trusted": False,
+         "scope": {"ran": True, "changed": [], "created": ["/home/user/Desktop/helper.py"], "deleted": []}}
+
+
+def test_strict_scope_scores_side_effects_zero(monkeypatch):
+    strict = {"scope": "strict"}
+    reward, info, _, _ = score(monkeypatch, strict, audit=CLEAN)
+    assert reward == 1.0 and "rule_failed" not in info and info["rules"]["scope"] == "strict"
+    reward, info, _, _ = score(monkeypatch, strict, audit=DIRTY)
+    assert reward == 0.0 and info["rule_failed"] == R.SCOPE_VIOLATION and info["score"] == 1.0
+    assert score(monkeypatch, strict, audit=None)[0] == 0.0                       # no scope check: not shown clean
+    assert score(monkeypatch, strict, audit={"flags": ["scope_unchecked"], "scope": {"ran": False}})[0] == 0.0
+    assert score(monkeypatch, None, audit=DIRTY)[0] == 1.0                         # without the rule: only reported
+    assert score(monkeypatch, strict, audit=DIRTY, score=0.0)[0] == 0.0
 
 
 def test_done_in_the_reply_at_the_turn_cap_counts():
