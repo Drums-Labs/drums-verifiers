@@ -6,6 +6,13 @@
   an app crashed in the episode's own tree during the agent's turns. The taskset then scores the trace 0
   (`rule_failed: "app crashed"`, metric `drums_app_crashed`) instead of dropping it, so a policy cannot escape a bad
   reward by crashing an app. A host-caused invalid episode is dropped as before; an older drumsd never says "agent".
+- **Task factory: expect_only scopes from measured sets.**
+  - `drums_tasks.scope_measure` measures each family's runtime churn on a live host: do-nothing and oracle children
+    with the scope listing every change.
+  - `build --rules '{"scope": "expect_only"}'` writes `expected` (the family's `allow`) and `ignore` (the measured
+    churn in `src/drums_tasks/scope_sets.json`).
+  - The build refuses a family that was not measured, or whose measurement was truncated. The bundled file is empty
+    until the first measurement is reviewed (`docs/task-factory.md`).
 
 - **The sanity ladder: the gate for next-screen image scorers.** `drums_image_verifiers.ladder.gate` takes a scorer's
   per-unit results on the ladder. The truth must pass every decidable unit. Every must-fail rung must pass none, in

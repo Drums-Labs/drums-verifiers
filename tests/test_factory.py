@@ -140,3 +140,24 @@ def test_checkers_never_raise_on_garbage():
                         ("zip_members", {"path": "/home/user/x", "members": {}}), ("text_file", {"path": "/home/user/nope", "expected": "a"})]:
             assert V.check(ctx, kind, **dict(o))["score"] == 0.0, kind
             assert V.check_alt(ctx, kind, **dict(o))["score"] == 0.0, kind
+
+
+def test_expect_only_build_uses_allow_and_the_measured_ignore_and_refuses_an_unmeasured_family():
+    sets = {"families": {"files_rename": {"ignore": ["~/.local/share/nautilus/tags/meta.db-wal"], "truncated": False}}}
+    tasks, _ = build.generate(20261108, only={"files_rename"}, count=2, rules={"scope": "expect_only"}, scope_sets=sets)
+    for t in tasks:
+        sc = t["evaluator"]["scope"]
+        assert sc["mode"] == "expect_only" and sc["ignore"] == ["~/.local/share/nautilus/tags/meta.db-wal"]
+        assert sc["expected"] and all(e.startswith("/home/user/") for e in sc["expected"])
+        assert t["drums_rules"] == {"scope": "expect_only"}
+    plain, _ = build.generate(20261108, only={"files_rename"}, count=2)
+    assert [p["evaluator"]["scope"]["allow"] for p in plain] == [t["evaluator"]["scope"]["expected"] for t in tasks]
+    assert "mode" not in plain[0]["evaluator"]["scope"]                      # without the rule: as before
+    with pytest.raises(ValueError, match="no measured scope set"):
+        build.generate(20261108, only={"files_count"}, count=1, rules={"scope": "expect_only"}, scope_sets=sets)
+    trunc = {"families": {"files_rename": {"ignore": [], "truncated": True}}}
+    with pytest.raises(ValueError, match="truncated"):
+        build.generate(20261108, only={"files_rename"}, count=1, rules={"scope": "expect_only"}, scope_sets=trunc)
+    with pytest.raises(ValueError, match="no measured scope set"):          # the bundled file is empty until measured
+        build.generate(20261108, only={"files_rename"}, count=1, rules={"scope": "expect_only"})
+

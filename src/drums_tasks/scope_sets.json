@@ -1,0 +1,5 @@
+{
+ "families": {},
+ "measured_at": null,
+ "note": "empty until drums_tasks.scope_measure has run on a live host: no family can be built in expect_only mode yet"
+}
