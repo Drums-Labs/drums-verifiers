@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **An env image defect is named in the dropped trace.** When drumsd's verify lists `env_defects` (a known defect of
+  the desktop image, e.g. Settings segfaulting at launch), the trace is dropped as before, with the reason
+  `drums_invalid:<verdict>:env_defect:<process>` and `info["env_defects"]`, never scored against the policy.
+
 - **An app the agent crashed is a reward of 0, not a dropped trace.** drumsd's verify says `invalid_by: "agent"` when
   an app crashed in the episode's own tree during the agent's turns. The taskset then scores the trace 0
   (`rule_failed: "app crashed"`, metric `drums_app_crashed`) instead of dropping it, so a policy cannot escape a bad

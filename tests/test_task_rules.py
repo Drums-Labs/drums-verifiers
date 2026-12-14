@@ -306,3 +306,16 @@ def test_an_app_the_agent_crashed_scores_zero_and_a_host_crash_is_dropped(monkey
     reward, info, _, m = score(monkeypatch, None, invalid_by="host")
     assert reward is None and m["dropped"] and m["dropped"][0].startswith("drums_invalid") and "drums_app_crashed" not in m
 
+
+def test_an_env_image_defect_is_dropped_and_named(monkeypatch):
+    env = FakeVerify(1.0, invalid_by="host")
+    orig = env.verify
+    env.verify = lambda strict=False: (lambda r: (r.raw.update(env_defects=[{"label": "env_defect:gnome-control-c"}]), r)[1])(orig(strict))
+    monkeypatch.setattr(sdk, "env", lambda *a, **k: env)
+    task = DrumsTask(DrumsTaskData(prompt=None, osworld={"id": "x"}, drums_env_id="e1"))
+    dropped = []
+    trace = types.SimpleNamespace(state=DrumsState(), info={}, record_metric=lambda k, v: None, drop=dropped.append)
+    assert asyncio.run(task.task_success(trace)) is None
+    assert dropped == ["drums_invalid:invalid:env_defect:gnome-control-c"]
+    assert trace.info["drums"]["env_defects"] == ["env_defect:gnome-control-c"]
+
