@@ -35,7 +35,7 @@ def test_variants_differ_and_levels_rotate(fam):
     assert len({canonical(sorted(split.seeded_files(t).items())) for t, _ in cs}) == len(cs)
     assert [s["params"]["level"] for _, s in cs] == [1 + i % 5 for i in range(len(cs))]
     for t, s in cs:
-        assert len(s["near_misses"]) >= 2, t["id"]
+        assert len(s["near_misses"]) >= 3, t["id"]
         assert len({m["name"] for m in s["near_misses"]}) == len(s["near_misses"])
 
 
