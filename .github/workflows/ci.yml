@@ -48,8 +48,9 @@ jobs:
           cache: pip
       # its own venv, as CONTRIBUTING.md says: the factory pins (pillow==11.0.0) cannot share one with the package's
       # dependencies (renderers[multimodal] needs pillow>=12.2.0)
-      - name: Install (.venv-factory)
+      - name: Install (.venv-factory, and LibreOffice for the office families' end-to-end tests)
         run: |
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libreoffice-calc libreoffice-writer libreoffice-impress
           python -m venv .venv-factory
           .venv-factory/bin/pip install -q --upgrade pip
           .venv-factory/bin/pip install -r t6/requirements-factory.txt pytest pytest-asyncio

@@ -33,6 +33,8 @@ from drums_tasks.core import _WRITE, canonical  # noqa: E402
 
 D1 = ["d1_files_collect", "d1_calc_aggregate", "d1_writer_style"]
 SOFFICE = shutil.which("soffice")
+if REQUIRE:
+    assert SOFFICE, "DRUMS_REQUIRE_FACTORY=1 but LibreOffice (soffice) is not installed"
 
 
 def cases(fam, seed=20261116, count=None, start=0):
