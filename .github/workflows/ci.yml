@@ -33,6 +33,27 @@ jobs:
       - name: Tests (unit, and vf-run end to end against the fake drumsd; nothing needs a Drums host)
         run: python -m pytest tests
 
+  # drums_image_verifiers with its extra and the tesseract binary; DRUMS_REQUIRE_IMAGES makes a missing one fail.
+  image-verifiers:
+    name: image verifiers (OCR)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q tesseract-ocr
+          python -m pip install --upgrade pip
+          pip install -e '.[test,images]'
+      - name: Tests
+        env:
+          DRUMS_REQUIRE_IMAGES: "1"
+        run: python -m pytest -q tests/test_image_verifiers.py
+
   # The LoRA merge against PEFT's own merge_and_unload: needs torch, transformers and peft, which the main job does not
   # install. CPU wheels, pinned; DRUMS_REQUIRE_TORCH makes the test fail instead of skipping if they do not import.
   lora-merge:
