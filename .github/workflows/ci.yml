@@ -33,6 +33,28 @@ jobs:
       - name: Tests (unit, and vf-run end to end against the fake drumsd; nothing needs a Drums host)
         run: python -m pytest tests
 
+  # The task factory, its checkers and the task libraries (the five files below) with the factory extra, which pins drumsd's checker venv
+  # (install/osw-requirements.lock). The main job does not install it, so these files skip there; DRUMS_REQUIRE_FACTORY
+  # makes a missing dependency fail here instead of skipping.
+  factory:
+    name: task factory and checkers
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e '.[test,factory]'
+      - name: Tests
+        env:
+          DRUMS_REQUIRE_FACTORY: "1"
+        run: python -m pytest -q tests/test_factory.py tests/test_library.py tests/test_hard.py tests/test_d1.py tests/test_bom.py
+
   # drums_image_verifiers with its extra and the tesseract binary; DRUMS_REQUIRE_IMAGES makes a missing one fail.
   image-verifiers:
     name: image verifiers (OCR)

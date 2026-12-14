@@ -15,9 +15,12 @@ import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-pytest.importorskip("openpyxl")
-pytest.importorskip("docx")
-pytest.importorskip("pptx")
+REQUIRE = os.environ.get("DRUMS_REQUIRE_FACTORY") == "1"   # the CI factory job: fail instead of skipping
+if not REQUIRE:
+    pytest.importorskip("openpyxl")
+    pytest.importorskip("docx")
+    pytest.importorskip("pptx")
+    pytest.importorskip("fitz")                              # the image checkers' second reader (PyMuPDF)
 
 from drums_tasks import build  # noqa: E402
 
