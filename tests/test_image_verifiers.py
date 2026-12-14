@@ -56,7 +56,24 @@ def test_ui_state_passes_the_truth_and_fails_copy_and_collateral():
     assert copy["score"] == 0.0 and copy["info"]["closer"] is False
     bad = check("ui_state", BEFORE, collateral(AFTER), exp(), ocr=False)
     assert bad["score"] == 0.0 and bad["info"]["collateral_blobs"] == 1
-    assert bad["info"]["scorer"] == "scorer-v1"
+    assert bad["info"]["scorer"] == "scorer-v2"
+
+
+def test_ui_state_versions_differ_only_where_the_control_box_misses_the_change():
+    # a checkbox whose control box lies outside the true change: v1 scores that box alone, where nothing changed, so
+    # even the truth fails; v2 falls back to the whole change region
+    far = {"box": [10, 150, 20, 20]}
+    e = exp(kind="checkbox", facts=far)
+    v1 = check("ui_state", BEFORE, AFTER, e, ocr=False, version=1)
+    v2 = check("ui_state", BEFORE, AFTER, e, ocr=False, version=2)
+    assert v1["info"]["scorer"] == "scorer-v1" and v2["info"]["scorer"] == "scorer-v2"
+    assert (v1["score"], v2["score"]) == (0.0, 1.0)
+    # where the control box touches the change, both agree
+    near = exp(kind="checkbox", facts={"box": [BOX[0] + 5, BOX[1] + 5, 20, 20]})
+    for out in (AFTER, BEFORE, collateral(AFTER)):
+        assert check("ui_state", BEFORE, out, near, ocr=False, version=1)["score"] == check("ui_state", BEFORE, out, near, ocr=False, version=2)["score"]
+    with pytest.raises(VerifierError, match="version"):
+        check("ui_state", BEFORE, AFTER, e, version=3)
 
 
 def test_ui_state_ignores_the_top_bar():

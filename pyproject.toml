@@ -68,3 +68,4 @@ ignore = ["E501", "E702", "E741", "F841"]
 "src/drums_tasks/verifier/drums_t6.py" = ["F401"]
 # copied unchanged from the experiment that defined it; a change is a new scorer version
 "src/drums_image_verifiers/screen_scorer_v1.py" = ["E", "F", "W"]
+"src/drums_image_verifiers/screen_scorer_v2.py" = ["E", "F", "W"]
