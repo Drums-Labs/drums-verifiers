@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Image verifiers (`drums_image_verifiers`, extra `images`).** Deterministic checks for image edit and generation
+  tasks, with the desktop checkers' return shape, `{"score": 0 | 1, "info": {...}}`:
+  - `ui_state`: the next-screen check of the ideogram-gui-edit experiment (scorer-v1), copied unchanged;
+  - `masked_preservation`: no change outside the edit boxes (collateral blobs, optional masked SSIM);
+  - `ocr_region`: the text in a box (contains, exact or token F1); a target that does not read is refused, not passed;
+  - `palette`: each brand hex colour covers a share of a box.
+  `load_custom` loads a client's `verify(input, output, expected, **opts)`, and `ready_check` is the gate before a task
+  is ready: the target passes, the unchanged input fails, a second call agrees.
 - **Runs on your own compute send the run monitor's records.** With `[drums] training_run_id` and `console_api`,
   `train` posts `POST <console_api>/training-runs/<id>/monitor/records` once a minute and when it ends, as the Drums
   GPUs launcher does. It sends:
