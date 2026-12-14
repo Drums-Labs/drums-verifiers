@@ -1,4 +1,8 @@
 # Accepted pip-audit advisories (A-40). One per line: <advisory id>  <review-by YYYY-MM-DD>  <reason>
-# An entry past its review date fails the audit. Empty: nothing is accepted today.
+# An entry past its review date fails the audit.
 # The factory pins (t6/requirements-factory.txt, pillow==11.0.0) are audited report-only, not through this file:
 # they must equal drumsd's checker venv (install/osw-requirements.lock) and move with it.
+PYSEC-2026-4403  2027-01-15  orjson 3.13.0 via verifiers, no fixed release; revisit 2027-01-15 or when a fixed orjson ships (issue #42)
+PYSEC-2026-4404  2027-01-15  orjson 3.13.0 via verifiers, no fixed release; revisit 2027-01-15 or when a fixed orjson ships (issue #42)
+PYSEC-2026-4405  2027-01-15  orjson 3.13.0 via verifiers, no fixed release; revisit 2027-01-15 or when a fixed orjson ships (issue #42)
+PYSEC-2026-4406  2027-01-15  orjson 3.13.0 via verifiers, no fixed release; revisit 2027-01-15 or when a fixed orjson ships (issue #42)
