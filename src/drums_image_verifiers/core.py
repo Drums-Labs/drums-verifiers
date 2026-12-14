@@ -11,15 +11,24 @@ from PIL import Image
 
 from . import screen_scorer_v1 as screen
 from . import screen_scorer_v2
+from . import screen_scorer_v3
 
-# ui_state versions: the experiment's eval/scorer.py at each commit, copied unchanged. v2 is the default; v1 stays so
-# old scores can be reproduced. The copied files' own VERSION constant reads "scorer-v1" in both, so the reported
-# version comes from here.
+# ui_state versions: the experiment's eval/scorer.py at each commit, copied unchanged. v3 is the default; v1 and v2 stay
+# so old scores can be reproduced. The library's version and the experiment's own name for a scorer differ, so every
+# result carries both, with the commit:
+#
+#   ui_state   info["scorer"]   info["experiment_scorer"]   info["scorer_commit"]   what changed
+#   v1         scorer-v1        scorer-v1                   536a29d0                the experiment's first scorer
+#   v2         scorer-v2        scorer-v1 (unchanged name)  4b3c0313                checkbox/radio key-region fallback
+#   v3         ui_state-v3      scorer-v2                   03331935                unchanged true screen: preservation only
+#
+# info["scorer"] keeps its earlier values for v1 and v2; from v3 on it is "ui_state-v<n>", never the experiment's name.
 UI_STATE_VERSIONS = {
-    1: (screen, "scorer-v1", "536a29d0"),
-    2: (screen_scorer_v2, "scorer-v2", "4b3c0313"),
+    1: (screen, "scorer-v1", "scorer-v1", "536a29d0"),
+    2: (screen_scorer_v2, "scorer-v2", "scorer-v1", "4b3c0313"),
+    3: (screen_scorer_v3, "ui_state-v3", "scorer-v2", "03331935"),
 }
-UI_STATE_DEFAULT = 2
+UI_STATE_DEFAULT = 3
 
 Img = Any  # PIL.Image.Image | np.ndarray | str | Path
 
@@ -67,16 +76,18 @@ def _ui_state(input, output, expected, *, version: int = UI_STATE_DEFAULT, **opt
     and nothing changed outside it (no collateral blob). expected: target, boxes, kind, facts.
 
     v2 differs from v1 only for checkbox and radio actions whose control box the true change does not touch: v1 then
-    scored the control box alone, v2 scores the whole change region."""
+    scored the control box alone, v2 scores the whole change region. v3 differs from v2 only when the true screen does
+    not change (no change region): v3 passes an output that leaves the whole screen alone; v2 failed every output."""
     if input is None:
         raise VerifierError("ui_state needs the input screen")
     if version not in UI_STATE_VERSIONS:
         raise VerifierError(f"ui_state version must be one of {sorted(UI_STATE_VERSIONS)}")
-    mod, name, commit = UI_STATE_VERSIONS[version]
+    mod, name, exp_name, commit = UI_STATE_VERSIONS[version]
     pair = {"boxes": _boxes(expected.get("boxes", [])), "kind": expected.get("kind", ""), "facts": expected.get("facts", {})}
     s = mod.score(as_array(input), as_array(expected["target"]), as_array(output), pair, use_ocr=opts.get("ocr", True))
     info = {k: v for k, v in s.items() if k not in ("passed",)}
-    info["scorer"], info["scorer_commit"] = name, commit
+    info["scorer"], info["experiment_scorer"], info["scorer_commit"] = name, exp_name, commit
+    info["ui_state_version"] = version
     for k in ("psnr_out", "psnr_in"):
         if isinstance(info.get(k), float) and math.isinf(info[k]):
             info[k] = None  # JSON has no infinity: identical pixels
