@@ -324,6 +324,17 @@ def contacts_merge(rng, idx):
     if lv >= 3:
         cands.append(("phone_as_written", result(phone_digits=False)))
     nm = [(k, _write(out, csv_bytes(r))) for k, r in cands if r != want]
+    # at least three broken solutions (the verifier audit's floor); these use no randomness, so the task and the oracle
+    # stay as they were, and a variant that already had three keeps its list
+    extra = [("header_missing", _write(out, csv_bytes(want[1:]))),
+             ("one_person_left_out", _write(out, csv_bytes(want[:-1]))),
+             ("crm_changed", _write(out, csv_bytes(want)) + _write(crm_p, files[crm_p] + b"x\n"))]
+    for k, acts in extra:
+        if len(nm) >= 3:
+            break
+        if k == "one_person_left_out" and len(want) < 3:
+            continue
+        nm.append((k, acts))
     rules = ("one row per person, where the same email address (ignoring upper/lower case and surrounding spaces) means "
              "the same person; Name is \"First Last\" from that person's most recently updated record in either list; "
              "Email in lower case; Phone from that person's most recent record in the CRM export that has one (empty when "
@@ -444,6 +455,8 @@ def report_assemble(rng, idx):
         nm.append(("title_renamed_too", sol(build(in_titles=True))))
     if lv >= 4 and build(late=False) != want:
         nm.append(("late_folder_ignored", sol(build(late=False))))
+    if len(nm) < 3:                     # the verifier audit's floor of three; no randomness, so nothing else changes
+        nm.append(("first_paragraph_left_out", sol(want[1:])))
     rules = ("use only the fragments whose status is final; put them in ascending order of their order: value; for each, "
              "one paragraph \"N. Title\" (N counting 1, 2, 3 ... in the document, not the order: value) followed by its "
              "body paragraphs exactly as written")
@@ -716,8 +729,15 @@ def log_triage(rng, idx):
         cands.append(("fatal_ignored", summary(levels=("ERROR",))))
         cands.append(("not_deduplicated", summary(dedupe=False)))
     nm = [(k, sol(*v)) for k, v in cands if v != (rows, slow)]
-    if len(nm) < 2:
-        nm.append(("slowest_missing", _write(out_csv, csv_bytes(rows))))
+    # at least three broken solutions (the verifier audit's floor), with no randomness: the task and the oracle stay as
+    # they were, and a variant that already had three keeps its list
+    other = slow[::-1] if slow[::-1] != slow else slow[1:] + slow[:1] + "0"
+    bumped = [rows[0], [rows[1][0], rows[1][1] + 1]] + rows[2:] if len(rows) > 1 else rows + [["unknown", 1]]
+    for k, acts in [("slowest_missing", _write(out_csv, csv_bytes(rows))), ("slowest_wrong", sol(rows, other)),
+                    ("count_off_by_one", sol(bumped, slow))]:
+        if len(nm) >= 3:
+            break
+        nm.append((k, acts))
     rules = (f"count the ERROR lines whose timestamp is from {w0} (included) to {w1} (excluded), per component (the name "
              f"in square brackets), leaving out the component healthcheck")
     if lv >= 2:

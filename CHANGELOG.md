@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Three near misses at least in the hard families.** `hard_contacts_merge`, `hard_log_triage` and
+  `hard_report_assemble` could give a variant only two broken solutions (when the data made the others identical to the
+  answer). A variant with fewer than three now gets more, built without randomness: a missing header, a person left
+  out or a changed CRM export (contacts); the slowest id missing or wrong, or a count off by one (logs); the first
+  paragraph left out (report). Tasks, oracles and every list that already had three are unchanged.
+  `GENERATOR_VERSION` is `t6-factory-5`.
 - **`ui_state` v3 is the default.** It is the experiment's scorer at 03331935, copied unchanged. When the true next
   screen does not change (no change region), it passes an output that leaves the whole screen alone; v2 failed every
   output there. Elsewhere v3 scores as v2. **The experiment calls this scorer "scorer-v2"; here it is v3.** Every
