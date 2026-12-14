@@ -112,6 +112,10 @@ def test_new_family_oracle_passes_near_misses_and_noop_fail(fam):
             assert r2["score"] == want, (t["id"], name, "alt", r2)
 
 
+if REQUIRE:
+    assert shutil.which("soffice"), "DRUMS_REQUIRE_FACTORY=1 but LibreOffice (soffice) is not installed"
+
+
 @pytest.mark.skipif(not shutil.which("soffice"), reason="soffice not installed")
 @pytest.mark.parametrize("fam", ["medium_calc_pipeline", "medium_writer_restructure", "multi_csv_report",
                                  "multi_letter_fill", "hidden_calc_rows", "recover_calc_column", "recover_writer_steps"])
