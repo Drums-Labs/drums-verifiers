@@ -129,14 +129,17 @@ def text_screen(word: str | None):
             font = ImageFont.load_default(size=28)
         except TypeError:  # pillow < 10.1
             font = ImageFont.load_default()
-        ImageDraw.Draw(im).text((110, 75), word, fill=(0, 0, 0), font=font)
+        ImageDraw.Draw(im).text((40, 80), word, fill=(0, 0, 0), font=font)
     return np.asarray(im)
+
+
+TEXT_BOX = [20, 60, 280, 70]
 
 
 @needs_ocr
 def test_ocr_region_reads_the_box():
     target = text_screen("Revenue 42")
-    e = {"target": target, "box": BOX, "text": "Revenue 42"}
+    e = {"target": target, "box": TEXT_BOX, "text": "Revenue 42"}
     assert check("ocr_region", text_screen(None), target, e)["score"] == 1.0
     assert check("ocr_region", text_screen(None), text_screen("Margin 17"), e)["score"] == 0.0
     r = ready_check("ocr_region", text_screen(None), e)
@@ -146,4 +149,4 @@ def test_ocr_region_reads_the_box():
 @needs_ocr
 def test_ocr_region_refuses_a_target_that_does_not_read():
     with pytest.raises(VerifierError, match="cannot be verified"):
-        check("ocr_region", None, text_screen("Revenue 42"), {"target": text_screen(None), "box": BOX, "text": "Revenue 42"})
+        check("ocr_region", None, text_screen("Revenue 42"), {"target": text_screen(None), "box": TEXT_BOX, "text": "Revenue 42"})
