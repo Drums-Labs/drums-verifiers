@@ -251,6 +251,18 @@ def test_strict_scope_scores_side_effects_zero(monkeypatch):
     assert score(monkeypatch, strict, audit=DIRTY, score=0.0)[0] == 0.0
 
 
+def test_expect_only_needs_its_evaluator_scope_and_a_clean_expect_only_check():
+    ev = {"scope": {"mode": "expect_only", "expected": ["~/Desktop/out.csv"]}}
+    assert R.parse_rules({"evaluator": ev, "drums_rules": {"scope": "expect_only"}}) == R.Rules(scope_strict=True, scope_expect_only=True)
+    for task in ({"drums_rules": {"scope": "expect_only"}}, {"evaluator": {"scope": {"roots": ["/x"]}}, "drums_rules": {"scope": "expect_only"}}):
+        with pytest.raises(R.RulesError):
+            R.parse_rules(task)
+    clean = {"flags": [], "scope": {"ran": True, "mode": "expect_only", "changed": [], "created": [], "deleted": []}}
+    assert R.scope_failed(clean, expect_only=True) is False
+    assert R.scope_failed(CLEAN, expect_only=True) is True                       # an older drumsd checked less
+    assert R.scope_failed({"flags": ["scope_violation"], "scope": {**clean["scope"], "changed": ["/home/user/.config/dconf/user"]}}, expect_only=True) is True
+
+
 def test_done_in_the_reply_at_the_turn_cap_counts():
     data = DrumsTaskData(prompt=None, osworld={"id": "x", "drums_rules": {"require_done": True}}, drums_turn_cap=3)
     task = DrumsTask(data)

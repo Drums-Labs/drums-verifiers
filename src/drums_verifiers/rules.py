@@ -1,7 +1,7 @@
 """Task rules: per-task rules carried inside the OSWorld task JSON, applied the same way by the trainer (here) and by the
 Drums eval worker (services/evals/src/attempts/rules.ts in the drums monorepo, which keeps these strings byte for byte).
 
-    task["drums_rules"] = {"require_done": true | false, "terminal": "allowed" | "blocked", "scope": "any" | "strict"}
+    task["drums_rules"] = {"require_done": true | false, "terminal": "allowed" | "blocked", "scope": "any" | "strict" | "expect_only"}
 
 Absent (or {}): today's behaviour. Both keys are optional.
 
@@ -35,6 +35,11 @@ scope: "strict"
     task's allow list. Anything else (a change, or a scope check that did not run) scores 0 with reason
     "scope violation" (a valid 0). "any" (the default) only reports the change in the audit, as before. The eval
     worker applies the same rule (drums services/evals/src/attempts/rules.ts, label scope_violation).
+scope: "expect_only"
+    "strict" over every side effect. The task's evaluator.scope must have mode "expect_only": drumsd scans the whole
+    home folder (app state included) against the state recorded after setup and lists every change outside the task's
+    `expected` globs. A score counts only when that check ran in that mode and found nothing; an older drumsd that does
+    not know the mode is a scope check that did not run.
 """
 from __future__ import annotations
 
@@ -102,6 +107,7 @@ class Rules:
     require_done: bool = False
     terminal_blocked: bool = False
     scope_strict: bool = False
+    scope_expect_only: bool = False
 
 
 def parse_rules(task: dict | None) -> Rules | None:
@@ -121,16 +127,23 @@ def parse_rules(task: dict | None) -> Rules | None:
     if term not in ("allowed", "blocked"):
         raise RulesError('drums_rules.terminal must be "allowed" or "blocked"')
     scope = r.get("scope", "any")
-    if scope not in ("any", "strict"):
-        raise RulesError('drums_rules.scope must be "any" or "strict"')
+    if scope not in ("any", "strict", "expect_only"):
+        raise RulesError('drums_rules.scope must be "any", "strict" or "expect_only"')
+    if scope == "expect_only":
+        sc = ((task or {}).get("evaluator") or {}).get("scope")
+        if not isinstance(sc, dict) or sc.get("mode") != "expect_only":
+            raise RulesError('drums_rules.scope "expect_only" needs evaluator.scope with mode "expect_only"')
+        return Rules(require_done=done, terminal_blocked=term == "blocked", scope_strict=True, scope_expect_only=True)
     return Rules(require_done=done, terminal_blocked=term == "blocked", scope_strict=scope == "strict")
 
 
-def scope_failed(audit: dict | None) -> bool:
-    """Under scope "strict": True when verify's audit does not show a clean scope check."""
+def scope_failed(audit: dict | None, expect_only: bool = False) -> bool:
+    """Under scope "strict" (or "expect_only"): True when verify's audit does not show a clean scope check."""
     a = audit if isinstance(audit, dict) else {}
     sc = a.get("scope") if isinstance(a.get("scope"), dict) else None
     if not sc or sc.get("ran") is not True or sc.get("error"):
+        return True
+    if expect_only and sc.get("mode") != "expect_only":
         return True
     if any(sc.get(k) for k in ("changed", "created", "deleted")):
         return True
