@@ -17,12 +17,12 @@ makes a build byte-identical on any machine) and one of them conflicts with prim
 
 ```bash
 python3 -m venv .venv-factory
-.venv-factory/bin/pip install -r t6/requirements-factory.txt pymupdf==1.28.2 pypdf==6.20.1 pandas==2.2.3 pytest pytest-asyncio
+.venv-factory/bin/pip install -r t6/requirements-factory.txt pytest pytest-asyncio
 .venv-factory/bin/pip install -e . --no-deps
 ```
 
-(`pymupdf`, `pypdf` and `pandas` are the checker venv's parsers that the redundant checkers use; the versions are
-drumsd's `install/osw-requirements.lock`.)
+(`pymupdf`, `pypdf` and `pandas` in that file are the checker venv's parsers that the redundant checkers use; every
+version is drumsd's `install/osw-requirements.lock`. CI's "task factory and checkers" job builds this same venv.)
 
 ### The `factory` extra and prime-rl
 
@@ -44,7 +44,8 @@ python -m pytest tests                             # unit tests + the end-to-end
   envs, fork groups, invalid children that are dropped, a mid-episode environment failure, the reuse guard, quarantine.
   It is skipped when `vf-run` is not on the path (install the package first).
 - `tests/test_factory.py` needs the generator pins; it skips itself when `openpyxl`, `docx` or `pptx` are missing
-  (so it is skipped in CI, which installs only `.[test]`; run it in `.venv-factory` before you send a factory change).
+  (so the main CI job, which installs only `.[test]`, skips it; the "task factory and checkers" job runs it and the
+  task-library tests in `.venv-factory`, with `DRUMS_REQUIRE_FACTORY=1` so a missing dependency fails).
   It never needs a desktop: the checkers run on files written the way the scripted solutions write them.
 - Nothing in `tests/` talks to a real drumsd. Validation on a real host is the step below.
 
