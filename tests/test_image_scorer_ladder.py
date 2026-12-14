@@ -1,7 +1,12 @@
 """The sanity ladder gate, and ui_state v3's recorded results on the fresh ladder (it fails the gate)."""
+import os
 from pathlib import Path
 
-from drums_image_verifiers import ladder
+import pytest
+
+if not os.environ.get("DRUMS_REQUIRE_IMAGES"):
+    pytest.importorskip("scipy")      # the package imports its image extra; the ladder itself needs only the stdlib
+from drums_image_verifiers import ladder  # noqa: E402
 
 FIXTURE = Path(__file__).parent / "fixtures" / "ladder" / "fresh-s7-ui-state-v3.jsonl.gz"
 
