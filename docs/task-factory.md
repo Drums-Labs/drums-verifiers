@@ -56,6 +56,37 @@ Only `tasks.jsonl` and the verifier go to a host; the solutions are for the vali
 host and accepts a task only when the checker separates them. The generator is deterministic, so anyone with the code
 and a seed can rebuild a task set and its solutions; treat the seed of an evaluation set accordingly.
 
+## Every side effect: `--rules '{"scope": "expect_only"}'`
+
+The default scope checks the task's own folders. With the task rule `scope: "expect_only"` (drumsd's reward audit,
+`docs/reward-audit.md` there), a task's audit lists every change under the home folder since its setup, app state
+included, and any change outside the task's expected set fails the attempt. A build with that rule writes each task's
+scope as:
+
+- **`expected`:** the family's `allow`, exactly what the task may change;
+- **`ignore`:** the family's measured runtime churn, from `src/drums_tasks/scope_sets.json`. That is what the
+  desktop's apps rewrite on their own: file manager tags, recent files, settings caches.
+
+**Measuring the churn.** It is measured on a live host, never guessed:
+
+```bash
+python -m drums_tasks.build --seed 1 --out /tmp/ts
+python -m drums_tasks.scope_measure --tasks /tmp/ts --out runs/scope --per-family 3 --repeats 2
+```
+
+`scope_measure` creates each sampled task with its scope switched to list every change. It forks the task into
+do-nothing and oracle children and reads what each changed:
+- **Ignored:** paths a do-nothing child changed, and paths the oracle changed outside `allow` in at least two tasks.
+- **Unexplained:** a path seen in one task only. It is listed for a person to read, never ignored.
+
+Review `runs/scope/scope_sets.json`, then copy the families you accept into `src/drums_tasks/scope_sets.json`.
+
+**What the build refuses.** A family with no measured set, or whose measurement was truncated (a child changed more
+paths than the audit lists), is refused in expect_only mode.
+
+**Host requirements.** The host needs drumsd with expect_only, including a fork child keeping its parent's start state
+(Drums-Labs/drumsd#57 and #58).
+
 How to add a family: [CONTRIBUTING.md](../CONTRIBUTING.md#add-a-task-family).
 
 For a study that trains on some variants of one family and measures on others, `drums_tasks.split` builds a training

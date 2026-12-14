@@ -14,6 +14,11 @@ default, `name`, writes the same bytes as before.
 --rules '{"require_done": true, "terminal": "blocked"}' writes those task rules into every task (`drums_rules`,
 drums_verifiers/rules.py); the trainer and the Drums eval worker apply them. Absent: no rules (as before).
 
+--rules '{"scope": "expect_only"}' also switches every task's reward-audit scope to mode expect_only: `expected` is
+what the task may change (the family's `allow`), `ignore` the family's measured runtime churn from --scope-sets (default
+the bundled scope_sets.json, made by drums_tasks.scope_measure on a live host). A family with no measured set, or one
+whose measurement was truncated, is refused: its tasks would fail on churn nobody measured.
+
 The same seed and generator version give byte-identical files (checked by `--check`, which builds twice in memory).
 """
 from __future__ import annotations
@@ -32,6 +37,25 @@ from .families import apps, bom, cad, calc, d1, files, hard, hidden, medium, mul
 
 
 
+SCOPE_SETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scope_sets.json")
+
+
+def load_scope_sets(path: str = SCOPE_SETS) -> dict:
+    with open(path) as f:
+        return json.load(f)
+
+
+def expect_only(task: dict, family: str, sets: dict) -> dict:
+    """The task with its scope in expect_only mode: expected = what it may change, ignore = the family's measured churn."""
+    fam = (sets.get("families") or {}).get(family)
+    if fam is None:
+        raise ValueError(f"family {family}: no measured scope set (run drums_tasks.scope_measure on a live host first)")
+    if fam.get("truncated"):
+        raise ValueError(f"family {family}: its scope measurement was truncated; measure it again before building it")
+    sc = {"mode": "expect_only", "expected": list(task["evaluator"]["scope"].get("allow") or []), "ignore": list(fam["ignore"])}
+    return {**task, "evaluator": {**task["evaluator"], "scope": sc}}
+
+
 def _parse_rules(rules):
     """drums_verifiers/rules.py's parse_rules, loaded by path (stdlib only: the package's __init__ needs verifiers)."""
     import importlib.util
@@ -41,7 +65,9 @@ def _parse_rules(rules):
     if m is None:
         m = sys.modules["t6_rules"] = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(m)
-    return m.parse_rules({"drums_rules": rules})
+    # expect_only needs the task's scope in that mode, which build writes with it
+    ev = {"scope": {"mode": "expect_only"}} if (rules or {}).get("scope") == "expect_only" else {}
+    return m.parse_rules({"drums_rules": rules, "evaluator": ev})
 
 
 ALL = {}
@@ -49,11 +75,16 @@ for mod in (calc, writer, files, apps, multi, d1, medium, workflow, hidden, reco
     ALL.update(mod.FAMILIES)
 
 
-def generate(seed: int, scale: float = 1.0, only=None, count=None, start=0, verifier_ref: str = "name", rules=None):
+def generate(seed: int, scale: float = 1.0, only=None, count=None, start=0, verifier_ref: str = "name", rules=None,
+             scope_sets=None):
     """count: exact variants per family instead of the registered count times scale; start: the first index.
-    rules: task rules written into every task as `drums_rules` (drums_verifiers/rules.py); None writes none."""
+    rules: task rules written into every task as `drums_rules` (drums_verifiers/rules.py); None writes none.
+    scope_sets: the measured sets for rules with scope "expect_only" (default: the bundled scope_sets.json)."""
     if rules is not None:
         _parse_rules(rules)                          # refuse a malformed rule here, not on the host
+    eo = (rules or {}).get("scope") == "expect_only"
+    if eo and scope_sets is None:
+        scope_sets = load_scope_sets()
     tasks, sols = [], []
     for fam in sorted(ALL):
         if only and fam not in only:
@@ -66,6 +97,8 @@ def generate(seed: int, scale: float = 1.0, only=None, count=None, start=0, veri
             t, s = build_task(spec, tid, seed)
             if verifier_ref == "hash":
                 t = name_by_hash(t, bundled_sources())
+            if eo:
+                t = expect_only(t, fam, scope_sets)
             if rules is not None:
                 t = {**t, "drums_rules": dict(rules)}
             tasks.append(t)
@@ -73,10 +106,11 @@ def generate(seed: int, scale: float = 1.0, only=None, count=None, start=0, veri
     return tasks, sols
 
 
-def write(out: str, seed: int, scale: float, only=None, count=None, start=0, verifier_ref: str = "name", rules=None) -> dict:
+def write(out: str, seed: int, scale: float, only=None, count=None, start=0, verifier_ref: str = "name", rules=None,
+          scope_sets=None) -> dict:
     if verifier_ref not in ("name", "hash"):
         raise ValueError(f"verifier_ref {verifier_ref!r}: name or hash")
-    tasks, sols = generate(seed, scale, only, count, start, verifier_ref, rules)
+    tasks, sols = generate(seed, scale, only, count, start, verifier_ref, rules, scope_sets)
     extra = {}
     if count is not None or start:
         extra.update(count=count, start=start)
@@ -129,13 +163,16 @@ def main(argv=None):
                     help="hash: tasks also name the verifier by sha256 (run in drumsd's verifier sandbox)")
     ap.add_argument("--rules", default=None,
                     help='task rules for every task, JSON: {"require_done": true, "terminal": "blocked"}')
+    ap.add_argument("--scope-sets", default=None,
+                    help="measured scope sets for --rules scope expect_only (default: the bundled scope_sets.json)")
     a = ap.parse_args(argv)
     only = set(a.families.split(",")) if a.families else None
     rules = json.loads(a.rules) if a.rules else None
-    idx = write(a.out, a.seed, a.scale, only, verifier_ref=a.verifier_ref, rules=rules)
+    sets = load_scope_sets(a.scope_sets) if a.scope_sets else None
+    idx = write(a.out, a.seed, a.scale, only, verifier_ref=a.verifier_ref, rules=rules, scope_sets=sets)
     if a.check:
         tmp = a.out.rstrip("/") + ".check"
-        idx2 = write(tmp, a.seed, a.scale, only, verifier_ref=a.verifier_ref, rules=rules)
+        idx2 = write(tmp, a.seed, a.scale, only, verifier_ref=a.verifier_ref, rules=rules, scope_sets=sets)
         shutil.rmtree(tmp)
         if idx2["sha256"] != idx["sha256"]:
             print("NOT deterministic:", idx["sha256"], idx2["sha256"], file=sys.stderr)
