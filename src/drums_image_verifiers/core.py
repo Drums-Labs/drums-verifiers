@@ -10,6 +10,16 @@ import numpy as np
 from PIL import Image
 
 from . import screen_scorer_v1 as screen
+from . import screen_scorer_v2
+
+# ui_state versions: the experiment's eval/scorer.py at each commit, copied unchanged. v2 is the default; v1 stays so
+# old scores can be reproduced. The copied files' own VERSION constant reads "scorer-v1" in both, so the reported
+# version comes from here.
+UI_STATE_VERSIONS = {
+    1: (screen, "scorer-v1", "536a29d0"),
+    2: (screen_scorer_v2, "scorer-v2", "4b3c0313"),
+}
+UI_STATE_DEFAULT = 2
 
 Img = Any  # PIL.Image.Image | np.ndarray | str | Path
 
@@ -51,15 +61,22 @@ def _result(ok: bool, **info) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------ ui_state
-def _ui_state(input, output, expected, **opts) -> dict:
-    """The next-screen check of the ideogram-gui-edit experiment (eval/scorer.py, scorer-v1 at 536a29d0): the change
-    happened in the true change region (closer to the truth than the input was, plus the action's OCR rule), and
-    nothing changed outside it (no collateral blob). expected: target, boxes, kind, facts."""
+def _ui_state(input, output, expected, *, version: int = UI_STATE_DEFAULT, **opts) -> dict:
+    """The next-screen check of the ideogram-gui-edit experiment (its eval/scorer.py; see UI_STATE_VERSIONS): the
+    change happened in the true change region (closer to the truth than the input was, plus the action's OCR rule),
+    and nothing changed outside it (no collateral blob). expected: target, boxes, kind, facts.
+
+    v2 differs from v1 only for checkbox and radio actions whose control box the true change does not touch: v1 then
+    scored the control box alone, v2 scores the whole change region."""
     if input is None:
         raise VerifierError("ui_state needs the input screen")
+    if version not in UI_STATE_VERSIONS:
+        raise VerifierError(f"ui_state version must be one of {sorted(UI_STATE_VERSIONS)}")
+    mod, name, commit = UI_STATE_VERSIONS[version]
     pair = {"boxes": _boxes(expected.get("boxes", [])), "kind": expected.get("kind", ""), "facts": expected.get("facts", {})}
-    s = screen.score(as_array(input), as_array(expected["target"]), as_array(output), pair, use_ocr=opts.get("ocr", True))
+    s = mod.score(as_array(input), as_array(expected["target"]), as_array(output), pair, use_ocr=opts.get("ocr", True))
     info = {k: v for k, v in s.items() if k not in ("passed",)}
+    info["scorer"], info["scorer_commit"] = name, commit
     for k in ("psnr_out", "psnr_in"):
         if isinstance(info.get(k), float) and math.isinf(info[k]):
             info[k] = None  # JSON has no infinity: identical pixels

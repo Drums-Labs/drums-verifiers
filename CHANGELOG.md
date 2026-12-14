@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`ui_state` v2 is the default.** It is the experiment's scorer at 4b3c0313, copied unchanged: for a checkbox or radio
+  action whose control box the true change does not touch, it scores the whole change region instead of the box alone.
+  `version=1` keeps the old scorer so earlier scores can be reproduced. Each result says `scorer` and `scorer_commit`.
 - **Image verifiers (`drums_image_verifiers`, extra `images`).** Deterministic checks for image edit and generation
   tasks, with the desktop checkers' return shape, `{"score": 0 | 1, "info": {...}}`:
   - `ui_state`: the next-screen check of the ideogram-gui-edit experiment (scorer-v1), copied unchanged;
