@@ -250,8 +250,11 @@ class DrumsTask(vf.Task[DrumsTaskData, DrumsState, DrumsTaskConfig]):
             return 0.0
         if r.checker_error is not None:
             raise RuntimeError(f"OSWorld checker failed on env {r.env_id}: {r.checker_error}")
+        defects = [str(d.get("label")) for d in ((getattr(r, "raw", None) or {}).get("env_defects") or []) if isinstance(d, dict)]
+        if defects:
+            info["env_defects"] = defects                # a known defect of the desktop image: named, never the agent's
         if not r.valid:
-            trace.drop(f"drums_invalid:{r.verdict}:{','.join(map(str, r.bad_gates)) or '-'}")
+            trace.drop(f"drums_invalid:{r.verdict}:{','.join(defects or map(str, r.bad_gates)) or '-'}")
             return None                        # no reward at all: never a normal 0
         if rules:                              # the task's rules gate a valid score (a valid 0, never a drop)
             if rules.require_done:
