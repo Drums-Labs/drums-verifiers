@@ -188,27 +188,33 @@ def test_prompt_with_done():
 
 
 class FakeVerify:
-    def __init__(self, score, detect="drums-terminal: none", audit=None):
+    def __init__(self, score, detect="drums-terminal: none", audit=None, invalid_by=None, checker_error=None):
         self.score, self.detect, self.steps, self.audit = score, detect, [], audit
+        self.invalid_by, self.checker_error = invalid_by, checker_error
 
     def step(self, action):
         self.steps.append(action)
         return {"result": {"returncode": 0, "output": self.detect + "\n"}}
 
     def verify(self, strict=False):
-        return types.SimpleNamespace(env_id="e1", episode=1, task_id="x", valid=True, verdict="valid", bad_gates=[],
-                                     score=self.score, checker_error=None, audit=self.audit)
+        valid = self.invalid_by is None
+        raw = {"valid": valid, **({"invalid_by": self.invalid_by} if self.invalid_by else {})}
+        return types.SimpleNamespace(env_id="e1", episode=1, task_id="x", valid=valid, verdict="valid" if valid else "invalid",
+                                     bad_gates=[] if valid else ["no_app_crash"], score=self.score,
+                                     checker_error=self.checker_error, audit=self.audit, raw=raw)
 
 
-def score(monkeypatch, rules, *, done=False, score=1.0, detect="drums-terminal: none", audit=None):
-    env = FakeVerify(score, detect, audit)
+def score(monkeypatch, rules, *, done=False, score=1.0, detect="drums-terminal: none", audit=None, invalid_by=None,
+          checker_error=None):
+    env = FakeVerify(score, detect, audit, invalid_by, checker_error)
     monkeypatch.setattr(sdk, "env", lambda *a, **k: env)
     osw = {"id": "x", **({"drums_rules": rules} if rules is not None else {})}
     task = DrumsTask(DrumsTaskData(prompt=None, osworld=osw, drums_env_id="e1"))
-    metrics = {}
+    metrics, dropped = {}, []
     trace = types.SimpleNamespace(state=DrumsState(done_called=done), info={},
-                                  record_metric=lambda k, v: metrics.__setitem__(k, v), drop=lambda r: None)
+                                  record_metric=lambda k, v: metrics.__setitem__(k, v), drop=dropped.append)
     reward = asyncio.run(task.task_success(trace))
+    metrics["dropped"] = dropped
     return reward, trace.info["drums"], env.steps, metrics
 
 
@@ -288,3 +294,15 @@ def test_factory_writes_rules_into_every_task(tmp_path):
         generate(1, only={"files_rename"}, count=1, rules={"terminal": "sometimes"})
     idx = write(str(tmp_path), 1, 1.0, only={"files_rename"}, count=1, rules=BOTH)
     assert idx["rules"] == BOTH
+
+
+def test_an_app_the_agent_crashed_scores_zero_and_a_host_crash_is_dropped(monkeypatch):
+    for rules in (None, {"require_done": True}):
+        reward, info, _, m = score(monkeypatch, rules, done=True, score=1.0, invalid_by="agent")
+        assert reward == 0.0 and info["rule_failed"] == "app crashed" and m["drums_app_crashed"] == 1.0
+        assert m["dropped"] == [] and info["valid"] is False and info["score"] == 1.0   # the checker's score is kept
+    # the checker of a crashed app may fail too: still the agent's 0, not an error
+    assert score(monkeypatch, None, invalid_by="agent", checker_error="boom")[0] == 0.0
+    reward, info, _, m = score(monkeypatch, None, invalid_by="host")
+    assert reward is None and m["dropped"] and m["dropped"][0].startswith("drums_invalid") and "drums_app_crashed" not in m
+

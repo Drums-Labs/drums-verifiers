@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **An app the agent crashed is a reward of 0, not a dropped trace.** drumsd's verify says `invalid_by: "agent"` when
+  an app crashed in the episode's own tree during the agent's turns. The taskset then scores the trace 0
+  (`rule_failed: "app crashed"`, metric `drums_app_crashed`) instead of dropping it, so a policy cannot escape a bad
+  reward by crashing an app. A host-caused invalid episode is dropped as before; an older drumsd never says "agent".
 - **Task factory: expect_only scopes from measured sets.**
   - `drums_tasks.scope_measure` measures each family's runtime churn on a live host: do-nothing and oracle children
     with the scope listing every change.

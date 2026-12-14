@@ -8,13 +8,16 @@ One rollout = one Drums env (an isolated desktop from drumsd) running one OSWorl
   DrumsTask reward      env.verify(): OSWorld's own checker, run by drumsd, together with the episode's gate verdict
   the env is closed after scoring.
 
-Invalid episodes never reach the trainer as a normal reward:
+Invalid episodes never reach the trainer as a normal reward, with one exception (below):
   - drumsd's verdict is not "valid" (a gate failed: isolation, mounts, network, cgroup limits, state hash, processes alive after
     the restore)  -> no reward is recorded and the trace is DROPPED (`trace.dropped = "drums_invalid:<gates>"`); prime-rl's
     algorithms skip dropped traces (iter_trainable_traces) and eval leaves them out of reward means.
   - the checker could not run, or the env failed mid-episode (tools.py infra_error) -> the reward raises, the trace ends as an
     ERROR (`trace.ok = False`); prime-rl skips errored traces too.
   The flagged score is kept in `trace.info["drums"]` for audit.
+  The exception: an app the agent's own input crashed (drumsd's `invalid_by: "agent"`, an app crash in the episode's
+  tree during its turns) is the agent's failure: reward 0, never dropped. An agent must not escape a bad reward by
+  crashing the file manager (`info["rule_failed"] = "app crashed"`, metric `drums_app_crashed`).
 
 Group rollouts from one reached state (GRPO from a fork): with `fork_n = N`, one episode creates the parent env, plays the
 `prefix` actions, lets the desktop settle, forks N children with env.fork(N) and runs one agent per child; each child is
@@ -240,6 +243,11 @@ class DrumsTask(vf.Task[DrumsTaskData, DrumsState, DrumsTaskConfig]):
         if info["trusted"] is not None:
             trace.record_metric("drums_reward_trusted", float(bool(info["trusted"])))
         trace.record_metric("drums_actions", float(trace.state.actions))
+        info["invalid_by"] = (getattr(r, "raw", None) or {}).get("invalid_by")
+        if not r.valid and info["invalid_by"] == "agent":   # before the checker error: a crashed app's checker may fail too
+            trace.record_metric("drums_app_crashed", 1.0)
+            info["rule_failed"] = APP_CRASHED
+            return 0.0
         if r.checker_error is not None:
             raise RuntimeError(f"OSWorld checker failed on env {r.env_id}: {r.checker_error}")
         if not r.valid:
@@ -260,6 +268,9 @@ class DrumsTask(vf.Task[DrumsTaskData, DrumsState, DrumsTaskConfig]):
                 info["rule_failed"] = R.SCOPE_VIOLATION
                 return 0.0
         return float(r.score)
+
+
+APP_CRASHED = "app crashed"
 
 
 class DrumsTasksetConfig(vf.TasksetConfig):
