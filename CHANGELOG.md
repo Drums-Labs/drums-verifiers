@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **An app the agent crashed is a reward of 0, not a dropped trace.** drumsd's verify says `invalid_by: "agent"` when
+  an app crashed in the episode's own tree during the agent's turns. The taskset then scores the trace 0
+  (`rule_failed: "app crashed"`, metric `drums_app_crashed`) instead of dropping it, so a policy cannot escape a bad
+  reward by crashing an app. A host-caused invalid episode is dropped as before; an older drumsd never says "agent".
+
 - **The sanity ladder: the gate for next-screen image scorers.** `drums_image_verifiers.ladder.gate` takes a scorer's
   per-unit results on the ladder. The truth must pass every decidable unit. Every must-fail rung must pass none, in
   every slice. The must-fail rungs are the input screen, the change pasted back, and typed text or a dialog title with
