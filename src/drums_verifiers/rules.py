@@ -21,8 +21,10 @@ terminal: "blocked"
       any terminal already open, and installs the detector's hook.
     Detect: after the attempt and before the verifier, TERMINAL_DETECT_SCRIPT runs in the desktop (an `execute` step,
       which is not a terminal) and reports any of
-        shell      an interactive bash started (the hook appended to ~/.bashrc logs every interactive shell, whatever
-                   opened it: a terminal app, a file manager's "Open in Terminal", an editor's built-in terminal)
+        shell      an interactive bash started on a terminal (the hook appended to ~/.bashrc logs every interactive
+                   shell whose input is a tty, whatever opened it: a terminal app, a file manager's "Open in Terminal",
+                   an editor's built-in terminal; an app that runs `bash -i` with no tty only to read the environment,
+                   as VS Code does when it starts, is not logged)
         marker     the hook's log is gone (deleted)
         history    ~/.bash_history changed size since setup (the hook also makes bash write history at every prompt)
         process    a terminal emulator process is still running
@@ -63,8 +65,8 @@ d="$HOME/.cache/drums"
 mkdir -p "$d" "$HOME/.local/share/applications"
 : > "$d/terminal-used"
 if [ -f "$HOME/.bash_history" ]; then wc -c < "$HOME/.bash_history" > "$d/bash-history-size"; else echo 0 > "$d/bash-history-size"; fi
-if ! grep -q drums-terminal-rule "$HOME/.bashrc" 2>/dev/null; then
-  printf '%s\n' '# drums-terminal-rule' 'case $- in *i*) echo "$(date +%s) $$" >> "$HOME/.cache/drums/terminal-used"; PROMPT_COMMAND="history -a${PROMPT_COMMAND:+;$PROMPT_COMMAND}";; esac' >> "$HOME/.bashrc"
+if ! grep -q drums-terminal-rule-tty "$HOME/.bashrc" 2>/dev/null; then
+  printf '%s\n' '# drums-terminal-rule-tty' 'case $- in *i*) if [ -t 0 ] && [ -z "$VSCODE_RESOLVING_ENVIRONMENT" ]; then echo "$(date +%s) $$" >> "$HOME/.cache/drums/terminal-used"; PROMPT_COMMAND="history -a${PROMPT_COMMAND:+;$PROMPT_COMMAND}"; fi;; esac' >> "$HOME/.bashrc"
 fi
 for f in /usr/share/applications/*.desktop /usr/local/share/applications/*.desktop; do
   [ -f "$f" ] || continue

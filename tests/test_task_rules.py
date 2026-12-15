@@ -2,6 +2,7 @@
 same names, sentences and scripts (its test pins SCRIPTS_SHA256 too)."""
 import asyncio
 import os
+import pty
 import shutil
 import subprocess
 import types
@@ -16,7 +17,7 @@ from drums_verifiers import sdk
 from drums_verifiers.taskset import SYSTEM_PROMPT, DrumsTask, DrumsTaskData, system_prompt
 from drums_verifiers.tools import ComputerConfig, ComputerToolset, DrumsState, HybridToolset
 
-SCRIPTS_SHA256 = "08ff82e4904b76c758225f51381c7a865e4cb1bd82eeac86bc479d70b11ec7bc"
+SCRIPTS_SHA256 = "662d6a079da927b06e44c722b401cc95d11fe53ed09cf44aebf8d42f604d89f3"
 
 BOTH = {"require_done": True, "terminal": "blocked"}
 
@@ -91,7 +92,14 @@ def test_scripts_detect_an_interactive_shell_history_and_a_deleted_marker(tmp_pa
     sh("python3 -c 'print(1)' >/dev/null; ls >/dev/null")                     # non-interactive commands: not a terminal
     assert detect() == []
     subprocess.run(["bash", "-i", "-c", "true"], env=env, capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
-    assert "shell" in detect()
+    assert detect() == []                                                    # bash -i with no tty (VS Code at start)
+    leader, follower = pty.openpty()
+    try:
+        subprocess.run(["bash", "-i", "-c", "true"], env=env, capture_output=True, timeout=60, stdin=follower)
+    finally:
+        os.close(leader)
+        os.close(follower)
+    assert "shell" in detect()                                               # bash -i on a terminal
     (tmp_path / ".cache" / "drums" / "terminal-used").write_text("")
     with open(tmp_path / ".bash_history", "a") as f:
         f.write("libreoffice --headless --convert-to csv a.xlsx\n")
