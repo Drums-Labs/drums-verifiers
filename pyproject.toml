@@ -41,7 +41,7 @@ test = ["pytest>=8", "pytest-asyncio>=0.23"]
 # the task factory's generator: the same versions as drumsd's checker venv (install/osw-requirements.lock), so a build is
 # byte-identical anywhere. pillow==11.0.0 conflicts with prime-rl's renderers[multimodal] (pillow>=12.2.0): install this
 # extra in its own venv (.venv-factory), never next to prime-rl. See CONTRIBUTING.md.
-factory = ["openpyxl==3.1.5", "python-docx==1.2.0", "python-pptx==1.0.2", "pillow==11.0.0", "lxml==6.1.3", "pymupdf==1.28.2",
+factory = ["openpyxl==3.1.5", "python-docx==1.2.0", "python-pptx==1.0.2", "pillow==11.0.0", "lxml==6.1.3", "pymupdf==2.2",
            "pypdf==6.20.1", "pandas==2.2.3"]
 verl = ["verl==0.9.1", "cachetools", "uvicorn", "fastapi"]
 skyrl = ["skyrl-gym==0.4.0"]
