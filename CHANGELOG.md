@@ -198,8 +198,8 @@
 
 ## 0.3.0 - 2026-11-18
 
-The post-D1 fixes integrated on one branch (drums-verifiers #12 to #18). Not on PyPI and not tagged; the GPU templates
-install it by commit (`[image] drums_verifiers` in `templates/rl-config.toml`).
+The post-D1 fixes integrated on one branch (drums-verifiers #12 to #18). Tagged `v0.3.0` and on PyPI since 2026-11-18;
+the GPU templates install it by commit or by release (`[image] drums_verifiers` in `templates/rl-config.toml`).
 
 - The GPU templates no longer install `main`: `[image] drums_verifiers` is a commit placeholder (`PIN_A_COMMIT`) that
   `run.sh build`, the Modal app and `check` refuse until it is a 40-character sha or a release (`==X.Y.Z`).

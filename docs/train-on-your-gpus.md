@@ -166,9 +166,10 @@ What is new and **not yet validated on GPUs** (marked `[unvalidated]` in the fil
 - `min_inflight` raised from 8 to 3/4 of the desktops (96 of 128).
 
 To run exactly D1's settings, replace the four window lines with `env.agent.harness.images_to_keep = 5` and set
-`min_inflight = 8`. The window keys need drums-verifiers 0.3.0 (proposed, not on PyPI yet). `[image] drums_verifiers`
+`min_inflight = 8`. The window keys need drums-verifiers 0.3.0 or later, on PyPI. `[image] drums_verifiers`
 is a placeholder, `drums-verifiers @ git+https://github.com/Drums-Labs/drums-verifiers@PIN_A_COMMIT`: replace
-`PIN_A_COMMIT` with the full 40-character sha of the commit you run, or with `drums-verifiers==0.3.0` once it is released. `run.sh build`, the Modal app and `check`
+`PIN_A_COMMIT` with the full 40-character sha of the commit whose templates you run. `drums-verifiers==0.3.0` works
+too, with the templates from the `v0.3.0` tag. `run.sh build`, the Modal app and `check`
 refuse the placeholder and `@main`, so a study never trains on whatever `main` is that day; the image build prints the
 installed version. `DRUMS_RL_ALLOW_UNPINNED=1` lets an unpinned spec through for a deliberate try.
 
